@@ -60,6 +60,12 @@ The current literal status schema must change when actual functionality is added
 
 ## Chat — CURRENT placeholder
 
+> **SWE-166 Step 1:** [Minimal Agent Chat API contract](agent-chat-api-contract.md)
+> proposes a small generated-answer profile compatible with the existing internal
+> models: `answer`, `session_id`, `catalog_verified`, and evidence-backed
+> `product_ids`, plus optional caller-owned history. It records compatibility gaps
+> and pending team decisions. It does not change the CURRENT behavior below.
+
 `POST /api/v1/chat`
 
 ```json
@@ -140,3 +146,8 @@ are pending. In particular, draft chat success/error envelopes, service auth,
 correlation IDs, 3-second Backend read budget and HTTP 503 for required catalog
 timeouts are proposals, not CURRENT behavior. The draft also records implementation
 gaps between SWE-68 DTOs and the target contract, plus an integration test plan.
+
+For SWE-166's smaller chat candidate, see the separate
+[C01–C06 approval and compatibility table](agent-chat-api-contract.md#4-compatibility-and-approval-decisions).
+It must be reconciled with the broader SWE-69 profile before generated chat rollout;
+the SWE-69 JSON Schema does not describe this minimal candidate.

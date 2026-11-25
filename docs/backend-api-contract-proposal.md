@@ -115,6 +115,15 @@ logs. Generation/propagation are not CURRENT features.
 
 ## 3. Backend → AI chat — PROPOSED future profile
 
+> **SWE-166 Step 1 alternative:** the
+> [minimal Agent Chat API contract](agent-chat-api-contract.md) proposes direct
+> `AgentResult` fields plus evidence-backed product IDs, without this draft's
+> status enum, product cards, evidence/warnings envelope or request ID. It also
+> records differences in history/session normalization, reply limits and partial
+> lookup handling. Its C01–C06 decisions and this draft's D10–D13 decisions require
+> reconciliation and team approval. Neither proposal changes the live placeholder;
+> the SWE-69 schema and examples below describe only this broader profile.
+
 **PROPOSED future behavior on `POST /api/v1/chat`, not a new live endpoint.** Keeping
 this path and changing its placeholder response requires D10 approval, consumer
 coordination and rollout/version decisions; deployed clients must not assume the

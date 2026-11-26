@@ -144,7 +144,9 @@ class ShoppingAgent:
                 notice = (
                     VERIFIED_CATALOG_NOTICE
                     if verified
-                    else PARTIAL_CATALOG_NOTICE if has_backend else CATALOG_NOTICE
+                    else PARTIAL_CATALOG_NOTICE
+                    if has_backend
+                    else CATALOG_NOTICE
                 )
                 return AgentResult(
                     answer=f"{notice}\n\n{validated.message.content}",

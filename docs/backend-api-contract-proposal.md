@@ -1,5 +1,12 @@
 # Agent–Backend Integration Contract — SWE-69
 
+> **SWE-166 Step 2 update:** the live chat route now invokes the lifespan-owned
+> agent using the [minimal chat contract](agent-chat-api-contract.md). Historical
+> CURRENT chat/placeholder statements below describe the SWE-69 baseline, not
+> current runtime behavior. The broader proposed schema, auth and required-lookup
+> failure policy below remain unimplemented; SWE-166 uses safe `detail` errors and
+> preserves completed partial/unverified results.
+
 > **SWE-165 implementation update:** the existing public Backend catalog API is now
 > integrated through `BackendProductProvider`. See the
 > [implemented contract, inspected Backend revision, schema differences and remaining decisions](backend-catalog-integration.md).
@@ -10,7 +17,7 @@
 > Recommendation update: protected hybrid inference and its security/contract are
 > documented in [recommendation.md](recommendation.md). Earlier recommendation design
 > statements below describe the legacy placeholder/proposal and are superseded for the MVP.
-> Existing agent contracts and legacy route responses retain their documented behavior.
+> SWE-166's implemented chat behavior is documented separately above.
 
 **Status: DRAFT / PROPOSED — NOT APPROVED, NOT IMPLEMENTED.** Contract revision:
 `0.1.0-draft`. Backend Team approval: **Pending**. AI Team approval: **Pending**.
@@ -25,7 +32,10 @@ implementation and coordinated rollout replace them.
 
 ## 1. Confirmed current behavior
 
-| Direction/component | CURRENT behavior verified in this repository |
+This section records the **historical SWE-69 baseline before SWE-166 Step 2**.
+For current generated chat, use the [minimal contract](agent-chat-api-contract.md).
+
+| Direction/component | Historical baseline verified before SWE-166 Step 2 |
 | --- | --- |
 | Backend → AI: `GET /api/v1/health` | HTTP 200, `{"status":"ok"}`; process liveness, no dependency check |
 | Backend → AI: `POST /api/v1/chat` | HTTP 200 fixed `not_implemented` response; no agent, LLM or Backend invocation |
@@ -37,7 +47,7 @@ implementation and coordinated rollout replace them.
 | AI → Backend client | Shared HTTPX async pool, configured base URL, 10-second default per-operation timeout, raises on non-2xx including redirects; no automatic retry, no concrete endpoint methods |
 | Agent tools | `search_products`/`get_product_details` support `backend`/`fake`/`unavailable`; SWE-165 wires actual public catalog GETs in the application-owned agent; no-provider default remains `not_available`; verification follows request-local evidence |
 
-CURRENT chat request and response (HTTP 200):
+Historical placeholder chat request and response (HTTP 200):
 
 ```json
 {"message":"Tư vấn laptop giúp mình.","session_id":null}
@@ -56,8 +66,9 @@ Source of truth: [chat schemas](../src/ai_service/agent/schemas.py),
 [routers](../src/ai_service/api/v1/router.py),
 [Backend client](../src/ai_service/integrations/backend_client.py) and
 [settings](../src/ai_service/core/config.py). Live `/openapi.json` describes CURRENT
-FastAPI routes only. This draft schema is not mounted there. CURRENT chat rejects
-the proposed `history` field and cannot return `answered` or `needs_clarification`.
+FastAPI routes only. This draft schema is not mounted there. The historical chat
+rejected `history`; SWE-166 now accepts optional stateless history and returns
+`answer`, not the proposed `answered`/`needs_clarification` statuses.
 
 ## 2. Ownership, scope and trust — PROPOSED
 
@@ -115,17 +126,18 @@ logs. Generation/propagation are not CURRENT features.
 
 ## 3. Backend → AI chat — PROPOSED future profile
 
-> **SWE-166 Step 1 alternative:** the
-> [minimal Agent Chat API contract](agent-chat-api-contract.md) proposes direct
+> **SWE-166 Step 2 implemented alternative:** the
+> [minimal Agent Chat API contract](agent-chat-api-contract.md) uses direct
 > `AgentResult` fields plus evidence-backed product IDs, without this draft's
 > status enum, product cards, evidence/warnings envelope or request ID. It also
 > records differences in history/session normalization, reply limits and partial
-> lookup handling. Its C01–C06 decisions and this draft's D10–D13 decisions require
-> reconciliation and team approval. Neither proposal changes the live placeholder;
-> the SWE-69 schema and examples below describe only this broader profile.
+> lookup handling. Consumer rollout still needs team approval; see the minimal
+> contract's migration strategy and open decisions. SWE-166 replaces the placeholder
+> in runtime code; the SWE-69 schema/examples below describe only this broader,
+> unimplemented profile.
 
 **PROPOSED future behavior on `POST /api/v1/chat`, not a new live endpoint.** Keeping
-this path and changing its placeholder response requires D10 approval, consumer
+this path and adopting this broader response requires D10 approval, consumer
 coordination and rollout/version decisions; deployed clients must not assume the
 draft shape already works.
 
@@ -510,16 +522,16 @@ Backend and AI must record accepted revisions before implementing the future pro
 
 ## 9. Implementation gaps and short integration test plan
 
-### Gaps — updated for SWE-165; future profile still unapproved
+### Gaps — updated for SWE-166; future profile still unapproved
 
 | CURRENT implementation gap | Work needed only after approval |
 | --- | --- |
-| Public chat returns placeholder | Wire approved HTTP request/result/error profile to the agent and coordinate consumers |
+| SWE-166 implements the minimal generated-chat contract | Coordinate consumers using its migration strategy; any broader SWE-69 response needs separate approval and implementation |
 | No service auth or correlation middleware | Implement agreed authentication, permissions, request-ID propagation and safe error handling |
 | SWE-165 tool money now uses exact Decimal/string serialization | Agree future currency/tax/promotion profile; no payment capability |
 | SWE-165 includes Backend provenance; actual APIs lack availability/time | Agree future availability/freshness fields; no synthetic observations |
 | SWE-165 preserves numbered-page truncation in structured search data | Any future cursor contract needs separate implementation; no automatic pagination |
-| SWE-165 final result retains request-local dependency evidence | Agree required-lookup HTTP mapping before generated chat rollout |
+| SWE-166 preserves request-local dependency evidence and partial/unverified results | Any SWE-69 required-lookup fail-closed policy needs separate agreement and implementation |
 | SWE-165 prompt/notice distinguishes Backend, partial and unavailable outcomes | Lookup verification is not generated-prose certification; future HTTP grounding policy remains pending |
 | SWE-165 uses shared client with fixed public paths, validation and enclosing tool/agent deadlines | Agree future service-auth/internal paths and revised coordinated deadlines |
 

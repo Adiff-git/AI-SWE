@@ -258,9 +258,7 @@ def test_app_lifecycle_without_llm_credentials(monkeypatch: pytest.MonkeyPatch) 
         assert not transport.closed
         assert main.app.state.llm_client is not None
         assert client.get("/api/v1/health").json() == {"status": "ok"}
-        assert client.post("/api/v1/chat", json={"message": "Hello"}).json() == {
-            "status": "not_implemented",
-            "message": "AI shopping assistance is not implemented yet.",
-            "session_id": None,
-        }
+        response = client.post("/api/v1/chat", json={"message": "Hello"})
+        assert response.status_code == 503
+        assert response.json() == {"detail": "Shopping assistance unavailable"}
     assert transport.closed

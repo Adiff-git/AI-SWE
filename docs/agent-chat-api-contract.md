@@ -1,8 +1,9 @@
-# Minimal Agent Chat API contract — SWE-166 Step 1
+# Minimal Agent Chat API contract — SWE-166
 
-**Status: PROPOSED / pending team approval; not implemented.** Revision:
-`0.1.0-draft`. This document prepares the HTTP boundary for the existing
-`ShoppingAgent`. It does not approve a rollout or change the live OpenAPI schema.
+**Status: implemented in SWE-166 Step 2**, following acceptance of the minimal
+profile and error mapping for this task. Revision: `0.2.0`. Deployment/service access
+and data-policy decisions remain open; implementation is not evidence of approval
+by other teams. Live OpenAPI describes the request/response models below.
 
 ## 1. Boundary and current behavior
 
@@ -11,8 +12,8 @@ authentication, authorization, permitted conversation context, business data, an
 presentation integration. AI remains an internal service and reads catalog data
 through the existing HTTP integration; it never accesses Backend's database.
 
-Preserve **`POST /api/v1/chat`**, with JSON request and response bodies. The current
-route accepts only `message` and optional `session_id`, and returns HTTP 200:
+Preserve **`POST /api/v1/chat`**, with JSON request and response bodies. Before
+Step 2 the route accepted only `message` and optional `session_id`, returning:
 
 ```json
 {
@@ -22,11 +23,12 @@ route accepts only `message` and optional `session_id`, and returns HTTP 200:
 }
 ```
 
-It does not invoke the agent. A supplied validated session ID is echoed. Current
-invalid requests receive FastAPI HTTP 422 `detail` responses. The proposed fields
-below are not accepted/returned by this route yet. See [current contracts](api-contracts.md#chat--current-placeholder).
+Step 2 replaces that placeholder with the generated response in section 3 and
+invokes the lifespan-owned agent. A supplied validated session ID is echoed.
+Invalid requests receive FastAPI HTTP 422 `detail` responses.
+See [current contracts](api-contracts.md#chat--current-generated-answers).
 
-## 2. Proposed request
+## 2. Implemented request
 
 ```json
 {
@@ -36,7 +38,7 @@ below are not accepted/returned by this route yet. See [current contracts](api-c
 }
 ```
 
-| Field | Proposed rule |
+| Field | Rule |
 | --- | --- |
 | `message` | Required string; trim outer whitespace, then require 1–4,000 characters, preserving current HTTP validation. |
 | `session_id` | Optional, defaults to null; otherwise trim outer whitespace and require 1–128 characters, preserving current HTTP validation. Echo only; never generate an ID. |
@@ -59,12 +61,13 @@ rejected. Example permitted history:
 ```
 
 Map the validated fields to `AgentTurn`. Its history defaults to an empty tuple;
-the future HTTP adapter converts JSON history to the internal message sequence.
-Pair ordering is checked by the current prompt builder, not by `AgentTurn` alone.
+the HTTP adapter converts JSON history to the internal message sequence.
+Pair ordering is validated at the HTTP boundary and independently checked by the
+prompt builder, not by `AgentTurn` alone.
 The existing agent enforces a 32,000-character assembled-context budget, including
 trusted instructions and, in tool mode, schemas and tool results. Raw request size
 alone cannot guarantee that the assembled context fits. No independent 4,000-character
-history-item limit is proposed here; this differs from SWE-69.
+history-item limit is imposed here; this differs from SWE-69.
 
 **Stateless on every turn:** Backend supplies only context it is permitted to send.
 AI does not load, store, append, or retrieve conversation history. Reusing a session
@@ -72,7 +75,7 @@ ID does not restore context, authenticate a caller, or confer authorization. Pre
 assistant messages are context, never fresh catalog evidence. Backend history
 ownership/retention and external-LLM data policy still need agreement.
 
-## 3. Proposed generated-answer response
+## 3. Implemented generated-answer response
 
 HTTP 200 on a successfully completed turn:
 
@@ -90,7 +93,7 @@ current `AgentResult`; clarification is ordinary assistant text.
 
 | Field | Mapping and meaning |
 | --- | --- |
-| `answer` | String copied from `AgentResult.answer`, preserving its verification/partial-evidence notice. No additional HTTP length bound is imposed by this draft. |
+| `answer` | String copied from `AgentResult.answer`, preserving its verification/partial-evidence notice. No additional HTTP length bound is imposed. |
 | `session_id` | String or null copied from `AgentResult.session_id`; the validated request value is echoed. |
 | `catalog_verified` | Boolean copied from `AgentResult.catalog_verified`, using the exact semantics below. |
 | `product_ids` | Array of unique product-level ID strings projected from qualifying request-local evidence; default `[]`, at most 20 IDs under existing tool limits. |
@@ -108,7 +111,7 @@ catalog data does not provide availability/observation timestamps; none are inve
 
 ### Evidence-backed product references
 
-The future HTTP adapter projects IDs from validated `AgentResult.catalog_evidence`:
+The HTTP adapter projects IDs from validated `AgentResult.catalog_evidence`:
 
 1. Use only `source=backend`, `status=ok` results for registered `search_products`
    with `ProductSearchData`, or `get_product_details` with `ProductDetailsData`.
@@ -122,10 +125,10 @@ The future HTTP adapter projects IDs from validated `AgentResult.catalog_evidenc
    or a guarantee that the answer mentions every referenced product. Backend owns
    authorized presentation and link construction.
 
-Proposed partial-success policy: successful Backend evidence may still contribute
+Implemented partial-success policy: successful Backend evidence may still contribute
 IDs when another lookup fails; `catalog_verified` stays false and the answer retains
-the agent's partial-evidence notice. **This requires explicit approval (C03/C04)**
-because SWE-69 instead proposes failing required lookups without partial cards.
+the agent's partial-evidence notice. This follows the accepted Step 2 scope;
+SWE-69's broader proposal instead fails required lookups without partial cards.
 
 Raw `ToolResult` objects are internal evidence, not public response payloads. This
 minimal contract adds no product cards, prices, URLs, evidence envelope, warnings,
@@ -133,33 +136,90 @@ request IDs, or new fields on `AgentResult`.
 
 ## 4. Compatibility and approval decisions
 
-Every row is **Pending**. Record team acceptance/revision before implementing the
-generated-chat HTTP profile. This proposal does not establish service credentials,
-headers, scopes, Backend paths, or deployed support.
+Step 2 implements C01–C04's minimal profile and the error mapping below as accepted
+for this task. Cross-team rollout coordination, C05, and any expanded C06 budgets
+remain open. No service credentials, headers, scopes or Backend paths are invented.
+The table retains compatibility considerations from Step 1; it does not claim
+cross-team sign-off or deployed support.
 
 | ID | Decision / recommended direction | Owner and compatibility impact |
 | --- | --- | --- |
-| C01 | Approve the four-field response and coordinated rollout on the existing path. | Backend + AI + Frontend consumers; replacing `status/message` with `answer/catalog_verified/product_ids` is response-breaking. Existing callers must not assume success before deployment. Relates to SWE-69 D10. |
-| C02 | Approve optional caller-owned HTTP history, pairing/content rules, and current HTTP session trimming. | Backend + AI; history is currently rejected over HTTP. `AgentTurn` preserves session whitespace, while current HTTP trims it. SWE-69 instead preserves opaque IDs and proposes a per-history-item 4,000-character bound. Relates to D10/D11. |
-| C03 | Approve ID-only projection, order, 20-ID bound, and partial-success references. | Backend + AI + Frontend consumers; product-versus-variant display and false verification must be interpreted correctly. No existing `AgentResult` field needs changing. Relates to D03/D08/D10. |
-| C04 | Agree failure behavior before enabling outbound chat calls. | Backend + AI; recommend retaining FastAPI 422 for invalid input and mapping agent failures to safe non-200 responses, without raw exception text. Exact statuses/envelope and required-lookup policy remain unresolved. The core returns advisory text on tool failures; SWE-69 proposes HTTP 503 for required lookup failures. Relates to D12/D13. |
+| C01 | Four-field response implemented; coordinate consumer rollout on the existing path. | Backend + AI + Frontend consumers; replacing `status/message` with `answer/catalog_verified/product_ids` is response-breaking. Existing callers must not assume success before deployment. Relates to SWE-69 D10. |
+| C02 | Optional caller-owned HTTP history, pairing/content rules, and current HTTP session trimming implemented. | Backend + AI; history was previously rejected over HTTP. `AgentTurn` preserves session whitespace, while HTTP trims it. SWE-69 instead preserves opaque IDs and proposes a per-history-item 4,000-character bound. Relates to D10/D11. |
+| C03 | ID-only projection, order, 20-ID bound, and partial-success references implemented. | Backend + AI + Frontend consumers; product-versus-variant display and false verification must be interpreted correctly. No existing `AgentResult` field needs changing. Relates to D03/D08/D10. |
+| C04 | Minimal failure behavior implemented as listed below. | Backend + AI; FastAPI 422 for invalid payloads, fixed safe detail strings for controlled agent failures, completed partial/unverified tool results retain 200. SWE-69's required-lookup 503 policy remains a separate proposal. Relates to D12/D13. |
 | C05 | Agree deployment/service access and permitted history/external-provider data policy. | Backend + platform + AI; customer auth stays in Backend. Existing public catalog reads do not establish an AI service-auth mechanism. Relates to D02/D11. |
 | C06 | Agree final answer and response-size budgets. | Backend + AI; `AgentResult.answer` has no length bound. Text-only replies are capped at 8,000 characters before notices; tool replies are bounded by LLM schemas without the same explicit orchestrator length check. SWE-69's 8,000-character HTTP message cap cannot be assumed compatible after notices. Relates to D10/D13. |
 
 The [SWE-69 draft](backend-api-contract-proposal.md#3-backend--ai-chat--proposed-future-profile)
 and its JSON Schema describe a broader alternative, not this minimal profile.
 Their `answered`/`needs_clarification`, `message`, cards, evidence, warnings and
-request-ID examples do not validate the response above. Neither draft supersedes
-the live placeholder without a recorded decision and implementation.
+request-ID examples do not validate the implemented response above.
+
+### Consumer migration and approval — proposed rollout, not deployed behavior
+
+The response change is intentional and breaking even though the path stays the
+same. `status=not_implemented` and the fixed `message` are removed; successful
+responses now contain `answer`, `session_id`, `catalog_verified`, and `product_ids`.
+The existing message/session request remains valid; history is an optional addition.
+Operational failures can now return non-200 responses. This repository confirms
+the AI-side implementation, not compatibility of external consumer code.
+
+**Decision pending:** Backend and Frontend owners must record acceptance of the
+new response/error semantics and partial-success references before coordinated
+deployment (C01/C03/C04). Acceptance of this implementation task does not constitute
+cross-team approval. The new response contract remains in place while that decision
+is pending; no automatic reversion or legacy aliases are added to AI responses.
+
+Recommended migration:
+
+1. Backend updates its AI-response adapter for the four-field response and safe
+   non-200 `detail` errors. If rollout overlaps old and new AI instances, the
+   Backend adapter may temporarily recognize both shapes. A legacy
+   `not_implemented` response must remain an unfinished capability notice, never
+   become a generated answer. This compatibility adapter is a proposal for Backend,
+   not code implemented in AI.
+2. Backend preserves its agreed Frontend-facing DTO, translating `answer` and
+   product IDs as needed. Frontend continues calling Backend; no direct AI-service
+   access or new Backend endpoint is assumed. Partial evidence with verification
+   false must not be presented as fully verified catalog advice.
+3. Teams validate synthetic contract fixtures for generated advice, empty/missing
+   results, partial evidence, and 422/502/503 failures. Confirm how opaque product
+   IDs become authorized display references. This requires no live LLM/Backend test.
+4. Record the approved contract revision and coordinate deployment. Remove
+   temporary legacy parsing once all AI instances use the new profile. Any rollback
+   plan must account for consumers accepting the old placeholder shape.
+
+This migration introduces no service-auth mechanism, storage, route version, or
+deployment changes in this repository. C05 and response-budget decisions remain
+separate follow-ups.
+
+### Implemented controlled error mapping
+
+| Failure | HTTP | Fixed `detail` |
+| --- | --- | --- |
+| `AgentInputError` | 422 | `Invalid conversation input` |
+| `AgentTimeoutError`, `AgentLimitError`, `AgentLLMError` | 503 | `Shopping assistance unavailable` |
+| `AgentReplyError`, `AgentCapabilityError` | 502 | `Invalid shopping assistance response` |
+
+Schema validation retains FastAPI 422 `detail` entries. Controlled errors do not
+include raw exception/provider text. There are no automatic retries or new deadlines;
+the existing agent and tool budgets remain authoritative.
 
 ## 5. Implementation scope and verification
 
-Step 1 is documentation-only: keep the live `ChatRequest`/`ChatResponse`, router,
-service, `AgentTurn`/`AgentResult`, and recommendation functionality unchanged.
-After agreement, a separate implementation can add the approved HTTP schemas and
-request/result/error mapping, wire the existing application-owned agent, and test
-the resulting behavior with deterministic LLM/Backend substitutes. Session storage
-is not required or proposed.
+Step 1 was documentation-only. Step 2 changes HTTP schemas, maps input/results in
+the service, and retrieves `request.app.state.shopping_agent` in the router. The
+lifespan, shared LLM client, orchestrator, internal result/evidence models, and
+recommendation behavior remain unchanged. No session storage is introduced.
+
+`tests/test_agent.py` injects a fake shopping agent into application state and checks
+turn mapping, stateless history, validation, evidence projection and safe errors.
+It also validates a fake-agent response against `ChatResponse` and checks that
+OpenAPI advertises the implemented request/response contract.
+The lifecycle test also covers an unconfigured LLM returning a controlled 503
+without a network request. Run `uv run ruff check .`,
+`uv run ruff format --check .`, and `uv run pytest`.
 
 Sources: [HTTP schemas](../src/ai_service/agent/schemas.py),
 [internal models](../src/ai_service/agent/conversation.py),
@@ -168,6 +228,5 @@ Sources: [HTTP schemas](../src/ai_service/agent/schemas.py),
 [tool DTOs](../src/ai_service/agent/tools/schemas.py), and
 [implemented catalog integration](backend-catalog-integration.md).
 
-For this documentation change, parse the JSON examples, check local links, and run
-`git diff --check`. These checks do not establish live chat, Backend availability,
-or model grounding quality.
+Also parse the JSON examples, check local links, and run `git diff --check`.
+Deterministic tests do not establish live Backend availability or model grounding quality.

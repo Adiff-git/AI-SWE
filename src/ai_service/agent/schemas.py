@@ -1,8 +1,10 @@
-"""Proposed chat contracts; session IDs are opaque and are not persisted."""
+"""Stateless chat HTTP contracts; session IDs are echoed, not persisted."""
 
-from typing import Annotated, Literal
+from typing import Annotated, Self
 
-from pydantic import BaseModel, ConfigDict, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+
+from ai_service.agent.conversation import ConversationMessage
 
 
 class ChatRequest(BaseModel):
@@ -13,9 +15,20 @@ class ChatRequest(BaseModel):
         Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=128)]
         | None
     ) = None
+    history: list[ConversationMessage] = Field(default_factory=list, max_length=20)
+
+    @model_validator(mode="after")
+    def validate_history(self) -> Self:
+        if len(self.history) % 2 or any(
+            item.role != ("user" if index % 2 == 0 else "assistant")
+            for index, item in enumerate(self.history)
+        ):
+            raise ValueError("History must contain completed user/assistant pairs")
+        return self
 
 
 class ChatResponse(BaseModel):
-    status: Literal["not_implemented"] = "not_implemented"
-    message: str = "AI shopping assistance is not implemented yet."
+    answer: str
     session_id: str | None = None
+    catalog_verified: bool = False
+    product_ids: list[str] = Field(default_factory=list, max_length=20)

@@ -118,10 +118,11 @@ Inspection establishes current behavior, not team approval of the future contrac
 | D13, D14 | Revised coordinated deadlines/rate limits/Retry-After policy and request-ID propagation; current limits remain implemented |
 | D15 | Any future extension beyond read-only catalog advice |
 
-The public `/api/v1/chat` route still returns its existing placeholder. Wiring a
-generated-answer HTTP route and its required-lookup failure policy requires the
-separate contract decision above. Cart, checkout, payment and autonomous shopping
-are outside this implementation.
+SWE-166 Step 2 now connects `/api/v1/chat` to the lifespan-owned agent using the
+[minimal chat contract](agent-chat-api-contract.md). It preserves request-local
+verification, successful evidence references and partial/unverified advisory
+results, rather than implementing SWE-69's required-lookup fail-closed policy.
+Cart, checkout, payment and autonomous shopping are outside this implementation.
 
 ## Verification and operational blockers
 

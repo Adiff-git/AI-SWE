@@ -175,7 +175,9 @@ def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 def _json(body: bytes) -> Any:
     try:
         return json.loads(
-            body, parse_float=Decimal, parse_constant=_reject_constant,
+            body,
+            parse_float=Decimal,
+            parse_constant=_reject_constant,
             object_pairs_hook=_unique_object,
         )
     except (ValueError, RecursionError):
@@ -251,7 +253,9 @@ class BackendProductProvider:
                 params[name] = format(value, ".0f")
         page = _Page.model_validate(await self._read("/api/products", params=params))
         if (
-            page.page != 0 or page.size != limit or len(page.items) > limit
+            page.page != 0
+            or page.size != limit
+            or len(page.items) > limit
             or len(page.items) > page.totalItems
             or page.totalPages != min(2**31 - 1, (page.totalItems + limit - 1) // limit)
             or len({item.id for item in page.items}) != len(page.items)
@@ -288,7 +292,8 @@ class BackendProductProvider:
             representative_variant_id=single.variant_id if single else None,
             specifications=single.specifications if single else {},
             specifications_truncated=single.specifications_truncated if single else False,
-            variants=variants[:5], variants_truncated=len(variants) > 5,
+            variants=variants[:5],
+            variants_truncated=len(variants) > 5,
             images=[image.url for image in detail.images[:5]],
             images_truncated=len(detail.images) > 5,
         )

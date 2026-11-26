@@ -3,10 +3,10 @@
 > Recommendation update: protected hybrid inference and its security/contract are
 > documented in [recommendation.md](recommendation.md). Earlier recommendation design
 > statements below describe the legacy placeholder/proposal and are superseded for the MVP.
-> Existing agent contracts and legacy route responses retain their documented behavior.
+> SWE-166's generated chat contract is documented in the chat section below.
 
-The routes and placeholder payloads labeled **CURRENT** below are implemented.
-They are not completed recommendation/chat features. SWE-165 implements
+The routes and payloads labeled **CURRENT** below are implemented.
+SWE-166 connects generated chat to the existing agent. SWE-165 implements
 [public Backend catalog integration](backend-catalog-integration.md) in the internal
 agent. The future internal Backend API/chat profile remains **PROPOSED**. See the review-ready
 [SWE-69 Agent–Backend Integration Contract](backend-api-contract-proposal.md), its
@@ -58,57 +58,52 @@ Real identifiers, ordering/ranking, eligibility (stock/promotions), response
 status fields, cold-start behavior and failure semantics require team agreement.
 The current literal status schema must change when actual functionality is added.
 
-## Chat — CURRENT placeholder
+## Chat — CURRENT generated answers
 
-> **SWE-166 Step 1:** [Minimal Agent Chat API contract](agent-chat-api-contract.md)
-> proposes a small generated-answer profile compatible with the existing internal
-> models: `answer`, `session_id`, `catalog_verified`, and evidence-backed
-> `product_ids`, plus optional caller-owned history. It records compatibility gaps
-> and pending team decisions. It does not change the CURRENT behavior below.
+See the [SWE-166 minimal chat contract](agent-chat-api-contract.md) for evidence
+projection rules, compatibility changes, and remaining deployment decisions.
 
 `POST /api/v1/chat`
 
 ```json
-{"message": "Recommend a laptop for programming", "session_id": null}
+{"message": "Recommend a laptop for programming", "session_id": null, "history": []}
 ```
 
 - `message`: required string, 1–4000 characters after trimming whitespace.
 - `session_id`: optional, defaults to null; if provided as a string, 1–128
   characters after trimming whitespace.
 - Unknown fields are rejected.
+- `history`: optional array, default `[]`, at most 20 messages in completed
+  alternating user/assistant pairs. Nonblank content is preserved; system/tool
+  roles and unknown history fields are rejected. Backend supplies permitted context
+  again on every request; session IDs do not retrieve context.
 
 Current HTTP 200 response:
 
 ```json
 {
-  "status": "not_implemented",
-  "message": "AI shopping assistance is not implemented yet.",
-  "session_id": null
+  "answer": "Generated advice with the agent's catalog-verification notice.",
+  "session_id": null,
+  "catalog_verified": false,
+  "product_ids": []
 }
 ```
 
-The message is a fixed capability notice, not an AI-generated answer. A supplied
-session ID is echoed only: no session is created, authenticated, loaded or stored.
-Future response fields, product references, session ownership, retention and
-streaming decisions need agreement. This endpoint does not invoke an LLM, RAG or
-product search.
-
-SWE-66 adds an independent `ShoppingAgent` core that can call the SWE-65 LLM
-interface. Its internal `AgentTurn`/`AgentResult` models are not new HTTP payloads.
-The core uses caller-supplied request-local history, echoes an opaque session ID
-without storing it, and returns advisory text with request-local catalog evidence
-when Backend tools are used; without tools it remains unverified. Its exception hierarchy is not mapped to
-HTTP responses yet. Enabling generated answers requires a separate agreement on
-success/error shapes, authorized history and grounding; the current route, schema,
-fixed message and status remain unchanged.
+The route awaits the lifespan-owned `ShoppingAgent`; no extra LLM client is created.
+A supplied session ID is echoed only: no session is created, authenticated, loaded
+or stored. `answer` preserves the agent's notice. `catalog_verified` describes
+request-local lookup outcomes, not certification of all generated prose or stock.
+IDs come only from successful validated Backend product evidence, deduplicated in
+evidence order. Partial successful evidence can yield IDs with verification false.
+Empty/missing successful lookups can yield verification true with no IDs.
 
 SWE-68 adds internal read-only `search_products` and `get_product_details` tool
-definitions and a bounded tool-calling loop. These are not new HTTP routes or
-HTTP routes. The no-provider default source is unavailable; test sources can be
+definitions and a bounded tool-calling loop. These are not new HTTP routes.
+The no-provider default source is unavailable; test sources can be
 explicitly fake. SWE-165 adds Backend provenance and implements mappings for actual
 public catalog endpoints, including exact VND, UUIDs, numbered pages and variants.
 See [tool interfaces](tools.md) and [implemented integration](backend-catalog-integration.md).
-The proposed internal API and chat HTTP profile still require approval.
+The broader SWE-69 internal API/chat profile is not implemented by this adapter.
 
 ## Validation and error boundary — CURRENT
 
@@ -116,12 +111,20 @@ Both POST endpoints return FastAPI HTTP 422 validation responses for missing,
 malformed, out-of-range or unexpected input. Clients should use `detail` entries
 and their `loc`/`type` fields; exact error messages can vary by dependency version.
 
-HTTP 200 plus `not_implemented` is deliberate for this scaffold. Consumers must
-inspect status and must not display a placeholder as a completed AI result.
-No upstream errors occur in these endpoints because they do not call Backend.
-Agree future timeout/unavailability/rate-limit mapping before enabling outbound
-requests. The Backend client raises HTTPX exceptions and does not silently return
-empty product data on failure.
+The legacy recommendation endpoint retains HTTP 200 plus `not_implemented`.
+Chat uses fixed safe `detail` strings for controlled agent failures:
+
+| Agent failure | HTTP / detail |
+| --- | --- |
+| Input order or initial context budget | 422 / `Invalid conversation input` |
+| Timeout, tool/context limit, LLM unavailable | 503 / `Shopping assistance unavailable` |
+| Invalid reply or unsupported capability | 502 / `Invalid shopping assistance response` |
+
+Tool failures represented in a completed `AgentResult` retain HTTP 200 with the
+agent's partial/unverified notice and matching evidence projection. This does not
+implement SWE-69's required-lookup fail-closed policy. Unexpected implementation
+errors remain server errors; raw agent/provider exception text is not returned by
+the controlled mappings. The existing agent/tool deadlines remain unchanged.
 
 ## Proposed Backend capabilities — not existing endpoints
 
@@ -147,7 +150,7 @@ correlation IDs, 3-second Backend read budget and HTTP 503 for required catalog
 timeouts are proposals, not CURRENT behavior. The draft also records implementation
 gaps between SWE-68 DTOs and the target contract, plus an integration test plan.
 
-For SWE-166's smaller chat candidate, see the separate
+For SWE-166's implemented minimal chat profile, see the separate
 [C01–C06 approval and compatibility table](agent-chat-api-contract.md#4-compatibility-and-approval-decisions).
-It must be reconciled with the broader SWE-69 profile before generated chat rollout;
-the SWE-69 JSON Schema does not describe this minimal candidate.
+Deployment/service access and data policy remain team decisions; the SWE-69 JSON
+Schema does not describe this implemented minimal profile.

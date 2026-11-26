@@ -1,7 +1,7 @@
 # Minimal Agent Chat API contract — SWE-166
 
-**Status: implemented in SWE-166 Step 2**, following acceptance of the minimal
-profile and error mapping for this task. Revision: `0.2.0`. Deployment/service access
+**Status: implemented in SWE-166 Steps 2–3**, following acceptance of the minimal
+profile and error mapping for this task. Revision: `0.3.0`. Deployment/service access
 and data-policy decisions remain open; implementation is not evidence of approval
 by other teams. Live OpenAPI describes the request/response models below.
 
@@ -25,7 +25,7 @@ Step 2 the route accepted only `message` and optional `session_id`, returning:
 
 Step 2 replaces that placeholder with the generated response in section 3 and
 invokes the lifespan-owned agent. A supplied validated session ID is echoed.
-Invalid requests receive FastAPI HTTP 422 `detail` responses.
+Invalid requests receive HTTP 422 with sanitized `detail` entries as described below.
 See [current contracts](api-contracts.md#chat--current-generated-answers).
 
 ## 2. Implemented request
@@ -93,7 +93,7 @@ current `AgentResult`; clarification is ordinary assistant text.
 
 | Field | Mapping and meaning |
 | --- | --- |
-| `answer` | String copied from `AgentResult.answer`, preserving its verification/partial-evidence notice. No additional HTTP length bound is imposed. |
+| `answer` | Nonblank string copied from `AgentResult.answer`, preserving its verification/partial-evidence notice. Empty/whitespace-only answers fail with 502. No additional HTTP length bound is imposed. |
 | `session_id` | String or null copied from `AgentResult.session_id`; the validated request value is echoed. |
 | `catalog_verified` | Boolean copied from `AgentResult.catalog_verified`, using the exact semantics below. |
 | `product_ids` | Array of unique product-level ID strings projected from qualifying request-local evidence; default `[]`, at most 20 IDs under existing tool limits. |
@@ -194,17 +194,62 @@ This migration introduces no service-auth mechanism, storage, route version, or
 deployment changes in this repository. C05 and response-budget decisions remain
 separate follow-ups.
 
-### Implemented controlled error mapping
+### Implemented error mapping — Step 3
 
 | Failure | HTTP | Fixed `detail` |
 | --- | --- | --- |
 | `AgentInputError` | 422 | `Invalid conversation input` |
-| `AgentTimeoutError`, `AgentLimitError`, `AgentLLMError` | 503 | `Shopping assistance unavailable` |
-| `AgentReplyError`, `AgentCapabilityError` | 502 | `Invalid shopping assistance response` |
+| Missing runtime LLM configuration, provider/connection failure, LLM timeout, or generic `AgentLLMError` | 503 | `Shopping assistance unavailable` |
+| `AgentTimeoutError`, `AgentLimitError` (tool-call/round/expanded context budget) | 503 | `Shopping assistance unavailable` |
+| Malformed provider completion (`LLMResponseError` wrapped by the agent) | 502 | `Invalid shopping assistance response` |
+| `AgentReplyError`, `AgentCapabilityError`, empty/whitespace-only agent answer | 502 | `Invalid shopping assistance response` |
+| Unexpected exception during chat processing | 500 | `Shopping assistance failed` |
 
-Schema validation retains FastAPI 422 `detail` entries. Controlled errors do not
-include raw exception/provider text. There are no automatic retries or new deadlines;
-the existing agent and tool budgets remain authoritative.
+The unchanged orchestrator wraps LLM errors in `AgentLLMError`. HTTP mapping uses
+the preserved typed cause/context to recognize `LLMResponseError`; it never parses
+exception messages. Other wrapped LLM failures remain 503. A provider's 401/403/429
+is an integration failure, not customer authentication failure or AI's own quota;
+neither its status/body nor any provider headers are forwarded to the caller.
+
+Missing/blank key, URL or model settings fail safely at invocation without network
+I/O. An invalid configured credential can produce a provider error handled as 503.
+Malformed URLs, invalid timeout settings, or other settings rejected before the app
+starts remain startup failures, not HTTP errors from an otherwise running app.
+
+Schema validation and malformed JSON produce HTTP 422 with allowlisted metadata:
+
+```json
+{
+  "detail": [{
+    "loc": ["body", "history", 0, "role"],
+    "type": "literal_error",
+    "msg": "Invalid chat input"
+  }]
+}
+```
+
+Only `loc`, `type`, and the fixed `msg` are returned. Raw `input`, `ctx`, parser
+messages, and validation URLs are omitted. Unknown location names become
+`<field>` so a caller-controlled extra key is not reflected. Known schema field
+names and indices remain usable by Backend. This intentionally narrows FastAPI's
+default validation response; recommendation validation behavior is unchanged.
+An initial conversation-budget failure uses the fixed string `detail` above
+instead of a validation array. OpenAPI documents both 422 shapes and the safe
+500/502/503 error models.
+
+**Partial catalog failure is not a total request failure:** successful lookups
+may still supply references when other tools fail, and the completed answer retains
+its partial notice with verification false. If every tool fails, a completed,
+nonblank general-advice response can still be 200 with the unverified notice and
+no product IDs. This is not an empty catalog success. Successful empty searches
+and genuine missing-product lookups remain verified lookup outcomes, not failures.
+
+If the final LLM call fails after a successful lookup, or the agent times out or
+exceeds its limits, return only the non-200 error response; do not fabricate an
+answer or return partial product-success data. Blank answers are never 200.
+Error responses do not serialize raw exception text, credentials, provider bodies,
+tool arguments/evidence, tracebacks or internal diagnostics. There are no automatic
+retries or new deadlines; the existing agent and tool budgets remain authoritative.
 
 ## 5. Implementation scope and verification
 
@@ -213,10 +258,19 @@ the service, and retrieves `request.app.state.shopping_agent` in the router. The
 lifespan, shared LLM client, orchestrator, internal result/evidence models, and
 recommendation behavior remain unchanged. No session storage is introduced.
 
+Step 3 hardens only the API integration: sanitized chat validation, typed LLM error
+mapping, safe unexpected-error handling and blank-answer rejection. The underlying
+ShoppingAgent and tool-dispatch algorithms remain unchanged.
+
 `tests/test_agent.py` injects a fake shopping agent into application state and checks
 turn mapping, stateless history, validation, evidence projection and safe errors.
 It also validates a fake-agent response against `ChatResponse` and checks that
 OpenAPI advertises the implemented request/response contract.
+`tests/test_chat_errors.py` also exercises the real agent through HTTP with fake
+LLM/tool implementations and a mocked LLM HTTP transport: missing config, provider
+errors, malformed/blank replies, deadlines, context/call limits, tool failures,
+partial/unverified results, genuine empty/missing outcomes, and secret redaction.
+Its transport guard prevents real network I/O.
 The lifecycle test also covers an unconfigured LLM returning a controlled 503
 without a network request. Run `uv run ruff check .`,
 `uv run ruff format --check .`, and `uv run pytest`.

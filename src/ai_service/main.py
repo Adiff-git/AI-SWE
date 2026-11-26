@@ -70,6 +70,28 @@ async def bound_inference_body(request, call_next):
 
 @app.exception_handler(RequestValidationError)
 async def safe_validation_error(request, exc):
+    if request.url.path == "/api/v1/chat":
+        # Preserve useful schema metadata without reflecting input, exception
+        # context, parser messages, or caller-controlled unknown field names.
+        allowed_locations = {"body", "message", "session_id", "history", "role", "content"}
+        return JSONResponse(
+            {
+                "detail": [
+                    {
+                        "loc": [
+                            part
+                            if isinstance(part, int) or part in allowed_locations
+                            else "<field>"
+                            for part in error["loc"]
+                        ],
+                        "type": error["type"],
+                        "msg": "Invalid chat input",
+                    }
+                    for error in exc.errors()
+                ]
+            },
+            status_code=422,
+        )
     # Never echo behavior/query bodies in internal error responses.
     if request.url.path.startswith("/internal/recommendations"):
         return JSONResponse({"detail": "Invalid inference payload"}, status_code=422)

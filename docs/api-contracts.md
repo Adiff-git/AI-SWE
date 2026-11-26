@@ -107,9 +107,11 @@ The broader SWE-69 internal API/chat profile is not implemented by this adapter.
 
 ## Validation and error boundary — CURRENT
 
-Both POST endpoints return FastAPI HTTP 422 validation responses for missing,
-malformed, out-of-range or unexpected input. Clients should use `detail` entries
-and their `loc`/`type` fields; exact error messages can vary by dependency version.
+Both POST endpoints return HTTP 422 for missing, malformed, out-of-range or
+unexpected input. Chat validation returns sanitized `detail` entries with `loc`,
+`type`, and a fixed `msg="Invalid chat input"`. Raw values, parser messages and
+exception context are omitted; unknown location names become `<field>`.
+Recommendation validation retains FastAPI's default behavior.
 
 The legacy recommendation endpoint retains HTTP 200 plus `not_implemented`.
 Chat uses fixed safe `detail` strings for controlled agent failures:
@@ -117,14 +119,21 @@ Chat uses fixed safe `detail` strings for controlled agent failures:
 | Agent failure | HTTP / detail |
 | --- | --- |
 | Input order or initial context budget | 422 / `Invalid conversation input` |
-| Timeout, tool/context limit, LLM unavailable | 503 / `Shopping assistance unavailable` |
-| Invalid reply or unsupported capability | 502 / `Invalid shopping assistance response` |
+| Timeout, tool/context limit, missing LLM config, provider/network failure | 503 / `Shopping assistance unavailable` |
+| Malformed provider completion, invalid/blank reply, unsupported capability | 502 / `Invalid shopping assistance response` |
+| Unexpected local chat failure | 500 / `Shopping assistance failed` |
 
 Tool failures represented in a completed `AgentResult` retain HTTP 200 with the
 agent's partial/unverified notice and matching evidence projection. This does not
-implement SWE-69's required-lookup fail-closed policy. Unexpected implementation
-errors remain server errors; raw agent/provider exception text is not returned by
-the controlled mappings. The existing agent/tool deadlines remain unchanged.
+implement SWE-69's required-lookup fail-closed policy. Even if all tools fail, a
+completed nonblank general-advice response may be 200 with the unverified notice;
+that does not mean a successful empty search. If the final LLM call fails, no answer
+or product-success data is fabricated from earlier evidence. Blank answers fail
+with 502. Error responses never contain raw agent/provider exception text, secrets,
+provider bodies or tracebacks. Provider 401/403/429 failures map to 503, rather than
+being forwarded as customer auth/quota errors. Invalid settings rejected before
+startup cannot produce HTTP responses. The existing agent/tool deadlines remain
+unchanged. See [the detailed error contract](agent-chat-api-contract.md#implemented-error-mapping--step-3).
 
 ## Proposed Backend capabilities — not existing endpoints
 

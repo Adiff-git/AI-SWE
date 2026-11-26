@@ -1,6 +1,7 @@
 """Map stateless chat input and request-local agent evidence to HTTP DTOs."""
 
 from ai_service.agent.conversation import AgentTurn
+from ai_service.agent.exceptions import AgentReplyError
 from ai_service.agent.orchestrator import ShoppingAgent
 from ai_service.agent.schemas import ChatRequest, ChatResponse
 from ai_service.agent.tools.schemas import ProductDetailsData, ProductSearchData
@@ -14,6 +15,8 @@ async def chat(request: ChatRequest, agent: ShoppingAgent) -> ChatResponse:
             history=tuple(request.history),
         )
     )
+    if not result.answer.strip():
+        raise AgentReplyError("The agent returned an empty answer.")
     product_ids: dict[str, None] = {}
     for evidence in result.catalog_evidence:
         if evidence.source != "backend" or evidence.status != "ok":

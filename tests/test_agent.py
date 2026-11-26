@@ -106,6 +106,14 @@ def test_chat_openapi_contract(client: TestClient) -> None:
     assert operation["responses"]["200"]["content"]["application/json"]["schema"] == {
         "$ref": "#/components/schemas/ChatResponse"
     }
+    for status in ("500", "502", "503"):
+        assert operation["responses"][status]["content"]["application/json"]["schema"] == {
+            "$ref": "#/components/schemas/ChatErrorResponse"
+        }
+    assert operation["responses"]["422"]["content"]["application/json"]["schema"]["anyOf"] == [
+        {"$ref": "#/components/schemas/ChatErrorResponse"},
+        {"$ref": "#/components/schemas/ChatValidationErrorResponse"},
+    ]
     schemas = document["components"]["schemas"]
     properties = schemas["ChatResponse"]["properties"]
     assert set(properties) == {"answer", "session_id", "catalog_verified", "product_ids"}

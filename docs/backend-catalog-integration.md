@@ -167,6 +167,31 @@ cancellation. It also runs the existing ShoppingAgent with the real LLM adapter 
 mocked HTTP for two-product comparison, partial failure and request-local evidence.
 Existing tool-loop/security-boundary tests remain in the full suite.
 
+### SWE-165 Step 2 full consultation pipeline tests
+
+`tests/test_shopping_pipeline.py` exercises `POST /api/v1/chat` through the real
+application lifespan, ShoppingAgent, tool registry, LLM HTTP adapter, shared
+Backend HTTP client/status hook and BackendProductProvider, then validates the
+returned ChatResponse. Only the dependency factories' HTTP transports are replaced
+with `httpx.MockTransport`; a real-network guard rejects accidental outbound I/O.
+A test-only spy records the real AgentResult without replacing the algorithm.
+
+The eight scenarios cover successful search, details, two-product comparison,
+empty search, structured product 404, Backend 503, HTTPX read timeout and partial
+tool failure. Assertions check exact paths/parameters, product-versus-variant IDs,
+exact VND amounts (including an integer above binary-float precision), typed specs,
+request-local evidence, matching tool-role messages, notices and API verification
+flags. Search data does not gain invented detail specifications or stock fields.
+The same agent/session is reused for a follow-up without history to confirm that
+prior evidence and context are not retained. Client factories run once per lifespan.
+
+Empty/missing successful lookups remain verified with no product references;
+completed unverified advisory answers after Backend failure remain HTTP 200.
+Partial failure retains only successful product references and verification false.
+LLM replies and all catalog records/prices/specs are synthetic scripted fixtures:
+these tests establish pipeline/mapping behavior, not model grounding quality,
+live Backend integration, or a deployed two-service environment.
+
 Run `uv run ruff check .` and `uv run pytest`. These are deterministic integration
 tests, not a deployed two-service/staging run or a live-model grounding evaluation.
 A reachable Backend deployment/base URL and configured tool-capable LLM are needed

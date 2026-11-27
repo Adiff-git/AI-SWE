@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "mode": "live",
+  "cases": [
+    {
+      "id": "budget-laptop",
+      "scenario": "budget",
+      "prompt": "Tìm laptop học lập trình không quá 15 triệu VND. Tra cứu catalog trước khi tư vấn và chỉ nêu giá đã xác nhận.",
+      "product_ids": ["<REAL_ELIGIBLE_PRODUCT_ID_A>"],
+      "budget_vnd": "15000000"
+    },
+    {
+      "id": "specific-product",
+      "scenario": "details",
+      "prompt": "Tra cứu <REAL_PRODUCT_ID_A>: giá, RAM, bảo hành và tồn kho đã được xác nhận. Nêu rõ trường nào chưa có dữ liệu.",
+      "product_ids": ["<REAL_PRODUCT_ID_A>"]
+    },
+    {
+      "id": "compare-products",
+      "scenario": "compare",
+      "prompt": "Tra cứu và so sánh <REAL_PRODUCT_ID_A> với <REAL_PRODUCT_ID_B> về giá và thông số. Không dùng ID biến thể thay cho ID sản phẩm.",
+      "product_ids": ["<REAL_PRODUCT_ID_A>", "<REAL_PRODUCT_ID_B>"]
+    }
+  ]
+}

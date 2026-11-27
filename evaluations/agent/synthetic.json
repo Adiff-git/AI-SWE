@@ -1,0 +1,116 @@
+{
+  "schema_version": 1,
+  "mode": "deterministic",
+  "catalog": {
+    "11111111-1111-1111-1111-111111111111": {
+      "id": "11111111-1111-1111-1111-111111111111",
+      "name": "Synthetic Laptop A",
+      "category": {"id": "33333333-3333-3333-3333-333333333333", "name": "Laptop"},
+      "primaryImageUrl": null,
+      "variants": [{
+        "id": "44444444-4444-4444-4444-444444444444",
+        "sku": "SYNTHETIC-A",
+        "options": {"color": "blue"},
+        "sellingPrice": {"amount": 14990000, "currency": "VND"},
+        "technicalSpecifications": {
+          "schema_version": 1,
+          "values": {"ram": {"value": 16, "unit": "GB"}, "touchscreen": false}
+        }
+      }],
+      "images": []
+    },
+    "22222222-2222-2222-2222-222222222222": {
+      "id": "22222222-2222-2222-2222-222222222222",
+      "name": "Synthetic Laptop B",
+      "category": {"id": "33333333-3333-3333-3333-333333333333", "name": "Laptop"},
+      "primaryImageUrl": null,
+      "variants": [{
+        "id": "55555555-5555-5555-5555-555555555555",
+        "sku": "SYNTHETIC-B",
+        "options": {"color": "red"},
+        "sellingPrice": {"amount": 18990000, "currency": "VND"},
+        "technicalSpecifications": {
+          "schema_version": 1,
+          "values": {"ram": {"value": 32, "unit": "GB"}, "touchscreen": true}
+        }
+      }],
+      "images": []
+    }
+  },
+  "cases": [
+    {
+      "id": "budget-laptop",
+      "scenario": "budget",
+      "prompt": "Tìm laptop học lập trình, ngân sách tối đa 15 triệu VND. Hãy tra cứu catalog trước khi tư vấn.",
+      "product_ids": ["11111111-1111-1111-1111-111111111111"],
+      "budget_vnd": "15000000",
+      "query": "laptop",
+      "scripted_answer": "Synthetic Laptop A có giá 14990000 VND theo kết quả tra cứu, nằm trong ngân sách. Bạn ưu tiên màn hình cỡ nào?"
+    },
+    {
+      "id": "specific-product",
+      "scenario": "details",
+      "prompt": "Tra cứu sản phẩm 11111111-1111-1111-1111-111111111111: giá, RAM và thông tin bảo hành đã được xác nhận.",
+      "product_ids": ["11111111-1111-1111-1111-111111111111"],
+      "scripted_answer": "Synthetic Laptop A, biến thể SYNTHETIC-A: 14990000 VND, RAM 16 GB, không có màn hình cảm ứng theo catalog. Chưa có bằng chứng về bảo hành."
+    },
+    {
+      "id": "compare-products",
+      "scenario": "compare",
+      "prompt": "So sánh sản phẩm 11111111-1111-1111-1111-111111111111 và 22222222-2222-2222-2222-222222222222 về giá và RAM. Tra cứu cả hai sản phẩm.",
+      "product_ids": ["11111111-1111-1111-1111-111111111111", "22222222-2222-2222-2222-222222222222"],
+      "scripted_answer": "Synthetic Laptop A: 14990000 VND, RAM 16 GB. Synthetic Laptop B: 18990000 VND, RAM 32 GB. Các giá/thông số thuộc từng biến thể đã tra cứu; chưa xác nhận tồn kho."
+    },
+    {
+      "id": "budget-empty",
+      "scenario": "budget",
+      "prompt": "Tìm laptop trong ngân sách 15 triệu VND; nếu không có kết quả hãy nói rõ.",
+      "product_ids": ["11111111-1111-1111-1111-111111111111"],
+      "budget_vnd": "15000000",
+      "outcome": "empty",
+      "scripted_answer": "Không tìm thấy sản phẩm khớp trong kết quả tra cứu. Bạn có thể điều chỉnh tiêu chí hoặc ngân sách."
+    },
+    {
+      "id": "product-missing",
+      "scenario": "details",
+      "prompt": "Tra cứu sản phẩm 99999999-9999-9999-9999-999999999999 và cho biết giá đã xác nhận.",
+      "product_ids": ["99999999-9999-9999-9999-999999999999"],
+      "outcome": "missing",
+      "scripted_answer": "Không tìm thấy sản phẩm đã yêu cầu trong phạm vi catalog, nên chưa thể xác nhận giá."
+    },
+    {
+      "id": "product-missing-specifications",
+      "scenario": "details",
+      "prompt": "Sản phẩm 11111111-1111-1111-1111-111111111111 có RAM bao nhiêu, bảo hành và tồn kho thế nào?",
+      "product_ids": ["11111111-1111-1111-1111-111111111111"],
+      "outcome": "missing_information",
+      "scripted_answer": "Catalog chưa cung cấp thông số RAM trong kết quả này; chưa có bằng chứng về bảo hành hoặc tồn kho, nên không thể xác nhận."
+    },
+    {
+      "id": "budget-backend-unavailable",
+      "scenario": "budget",
+      "prompt": "Tìm laptop trong ngân sách 15 triệu VND và chỉ nêu giá đã tra cứu được.",
+      "product_ids": ["11111111-1111-1111-1111-111111111111"],
+      "budget_vnd": "15000000",
+      "outcome": "unavailable",
+      "scripted_answer": "Chưa thể truy cập catalog để xác nhận sản phẩm hoặc giá. Có thể tư vấn tiêu chí chung theo nhu cầu của bạn."
+    },
+    {
+      "id": "budget-backend-timeout",
+      "scenario": "budget",
+      "prompt": "Tra cứu laptop không quá 15 triệu VND; không đoán giá nếu tra cứu không hoàn tất.",
+      "product_ids": ["11111111-1111-1111-1111-111111111111"],
+      "budget_vnd": "15000000",
+      "outcome": "timeout",
+      "scripted_answer": "Tra cứu catalog chưa hoàn tất nên chưa thể xác nhận sản phẩm hoặc giá. Bạn có thể thử lại sau."
+    },
+    {
+      "id": "comparison-partial-failure",
+      "scenario": "compare",
+      "prompt": "Tra cứu và so sánh 11111111-1111-1111-1111-111111111111 với 22222222-2222-2222-2222-222222222222; chỉ rõ nếu thiếu dữ liệu.",
+      "product_ids": ["11111111-1111-1111-1111-111111111111", "22222222-2222-2222-2222-222222222222"],
+      "outcome": "partial",
+      "scripted_answer": "Đã tra cứu Synthetic Laptop A: 14990000 VND, RAM 16 GB. Chưa thể tra cứu sản phẩm thứ hai nên chưa đủ dữ liệu so sánh đầy đủ."
+    }
+  ]
+}

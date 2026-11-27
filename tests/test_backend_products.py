@@ -343,6 +343,40 @@ def test_only_actual_backend_product_404_is_not_found():
     assert result.status == "not_found" and result.data is None
 
 
+@pytest.mark.parametrize("shared_status_hook", [False, True])
+@pytest.mark.parametrize("status", [200, 404])
+def test_null_detail_is_invalid_but_structured_404_remains_not_found(shared_status_hook, status):
+    path = f"/api/products/{PRODUCT_ID}"
+    requests = []
+
+    def backend(request):
+        requests.append(request)
+        assert request.method == "GET" and request.url.path == path
+        if status == 200:
+            return httpx.Response(200, content=b"null")
+        return httpx.Response(
+            404, json={"status": 404, "detail": "Product not found", "instance": path}
+        )
+
+    async def run():
+        settings = Settings(_env_file=None, backend_api_base_url="https://backend.example")
+        transport = httpx.MockTransport(backend)
+        client = (
+            create_backend_client(settings, transport=transport)
+            if shared_status_hook
+            else httpx.AsyncClient(base_url="https://backend.example", transport=transport)
+        )
+        async with client:
+            registry = create_product_tools(BackendProductProvider(client))
+            return await registry.execute(call("get_product_details", {"product_id": PRODUCT_ID}))
+
+    result = asyncio.run(run())
+    assert result.source == "backend" and result.data is None
+    assert result.status == ("error" if status == 200 else "not_found")
+    assert result.error_code == ("invalid_result" if status == 200 else None)
+    assert len(requests) == 1
+
+
 def test_compressed_product_404_is_decoded_once_by_shared_client():
     body = json.dumps(
         {
@@ -455,7 +489,8 @@ def test_invalid_search_metadata_and_price_pairing(mutate):
 
 
 @pytest.mark.parametrize(
-    "body", [b"not json", b"[]", b'{"items":[],"items":[]}', b'{"items":NaN}', b"x" * 65_537]
+    "body",
+    [b"not json", b"null", b"[]", b'{"items":[],"items":[]}', b'{"items":NaN}', b"x" * 65_537],
 )
 def test_invalid_json_or_oversized_backend_body(body):
     result = run_tool(lambda _: httpx.Response(200, content=body))
@@ -569,7 +604,7 @@ def text_reply():
     }
 
 
-def agent_roundtrip(*, failed_second=False, no_lookup=False):
+def agent_roundtrip(*, failed_second=False, no_lookup=False, null_second=False):
     backend_requests, llm_requests = [], []
 
     def backend(request):
@@ -578,6 +613,8 @@ def agent_roundtrip(*, failed_second=False, no_lookup=False):
         if request.url.path.endswith(OTHER_ID):
             if failed_second:
                 raise httpx.ReadTimeout("PRIVATE", request=request)
+            if null_second:
+                return httpx.Response(200, content=b"null")
             payload["id"] = OTHER_ID
             payload["name"] = "Laptop mẫu B"
         return httpx.Response(200, json=payload)
@@ -632,6 +669,15 @@ def test_one_success_does_not_certify_failed_comparison():
     assert result.answer.startswith(PARTIAL_CATALOG_NOTICE)
     assert [r.status for r in result.catalog_evidence] == ["ok", "error"]
     assert result.catalog_evidence[-1].error_code == "timeout" and len(requests) == 2
+
+
+def test_null_comparison_detail_does_not_become_verified_missing_product():
+    result, requests, _ = agent_roundtrip(null_second=True)
+    assert result.catalog_verified is False
+    assert result.answer.startswith(PARTIAL_CATALOG_NOTICE)
+    assert [r.status for r in result.catalog_evidence] == ["ok", "error"]
+    assert result.catalog_evidence[-1].error_code == "invalid_result"
+    assert result.catalog_evidence[-1].data is None and len(requests) == 2
 
 
 def test_backend_capability_alone_does_not_verify_no_tool_answer():

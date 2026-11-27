@@ -211,7 +211,12 @@ class BackendProductProvider:
                 response.raise_for_status()
                 if response.status_code != 200:
                     raise InvalidProductPayload
-                return _json(body)
+                payload = _json(body)
+                # None is reserved for a validated missing-product 404, never
+                # a successful catalog response containing JSON null.
+                if payload is None:
+                    raise InvalidProductPayload
+                return payload
         except httpx.HTTPStatusError as exc:
             if exc.response.status_code == 404 and missing:
                 return self._missing(exc.response.content, path)

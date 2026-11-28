@@ -2,15 +2,24 @@
 
 AI repository for our university electronics e-commerce project. One
 FastAPI application contains two independent feature modules: product
-recommendation and an AI shopping agent. Protected hybrid recommendation inference is
-implemented for Backend calls. The legacy `/api/v1/recommendations` and `/api/v1/chat`
-public routes remain placeholders for compatibility. Frontend uses Backend recommendation APIs.
-The service runs without a Backend connection, database, model or LLM credentials.
-An independent async LLM client supports OpenAI-compatible Chat Completions APIs;
-the chat endpoint still returns its original placeholder without calling it.
-A separate shopping-agent core can produce bounded, advisory text through an
-injected LLM and read-only tool interfaces. Real catalog access is unavailable;
-there is no conversation persistence.
+recommendation and an AI shopping agent. Protected hybrid recommendation inference
+and `POST /api/v1/chat` are implemented for Backend-mediated requests. The legacy
+`/api/v1/recommendations` route alone remains a placeholder. Frontend calls Backend,
+not the AI service directly.
+
+Chat invokes the lifespan-owned ShoppingAgent and an OpenAI-compatible,
+tool-capable LLM. Read-only tools use BackendProductProvider to search the existing
+Backend catalog and retrieve/compare product details. Responses contain generated
+advice, request-local verification and evidence-backed product references. History
+is supplied by Backend on each turn; there is no conversation persistence.
+
+Startup and health need no reachable Backend or LLM credentials. Generated chat
+needs LLM configuration; missing configuration returns 503. Catalog failure can
+yield explicitly unverified advice if the agent completes a valid answer.
+Implementation does not establish live availability: the
+[SWE-167 evaluation report](docs/reports/swe-167-evaluation.md) records blocked live
+scenarios. See [PA4 release readiness](docs/reports/pa4-release-readiness.md) for the
+current review/deployment gates.
 
 The repository directory `AI-SWE/` corresponds to the proposed `ai-service/` root.
 
@@ -38,13 +47,15 @@ AI-SWE/
 │   │   ├── conversation.py
 │   │   ├── exceptions.py
 │   │   ├── prompts/{__init__,system,builder}.py
-│   │   └── tools/{__init__,schemas,provider,registry,products}.py
+│   │   └── tools/{__init__,schemas,provider,registry,products,backend}.py
 │   ├── integrations/
 │   │   ├── backend_client.py
 │   │   └── llm/{__init__,client,schemas,exceptions}.py
 │   └── core/{config,logging}.py
 ├── tests/  # API, configuration, LLM, prompts, registry and agent tests
 ├── docs/  # CURRENT API contracts, SWE-69 proposal/schema, architecture, prompts and tools
+├── evaluations/agent/  # Synthetic/live manifests and preserved SWE-167 evidence
+├── scripts/evaluate_agent.py
 ├── Dockerfile
 ├── compose.yaml
 ├── .dockerignore
@@ -99,8 +110,51 @@ curl -X POST http://localhost:8001/api/v1/recommendations \
   -H 'Content-Type: application/json' -d '{"user_id":"123","limit":10}'
 curl -X POST http://localhost:8001/api/v1/chat \
   -H 'Content-Type: application/json' \
-  -d '{"message":"Recommend a laptop for programming","session_id":null}'
+  -d '{"message":"Recommend a laptop for programming","session_id":null,"history":[]}'
 ```
+
+## Chat API — implemented in SWE-166
+
+`POST /api/v1/chat` validates `message` (1–4,000 characters after trimming), optional
+`session_id` (null or 1–128 trimmed characters), and optional `history` (default
+`[]`, at most 20 messages in completed alternating user/assistant pairs). Unknown
+fields, blank content and caller-supplied system/tool roles are rejected. Backend
+selects permitted history and supplies it again each request; a session ID grants
+no rights and never retrieves previous turns.
+
+Successful response shape (illustrative text, not a recorded live result):
+
+```json
+{
+  "answer": "Generated advice including the agent's catalog-verification notice.",
+  "session_id": null,
+  "catalog_verified": false,
+  "product_ids": []
+}
+```
+
+The router uses `app.state.shopping_agent`; the service awaits `respond(AgentTurn)`
+and projects unique product IDs only from successful validated Backend tool data.
+There is no extra per-request LLM pool. Verification means at least one lookup
+occurred and all attempted lookups were Backend-sourced `ok`/`not_found`, not that
+all generated claims, stock or freshness are certified. Empty/missing successful
+lookups may be verified with no IDs. Partial failure retains only successful
+references with verification false and the agent's partial notice.
+
+| Failure | HTTP behavior |
+| --- | --- |
+| Invalid request/history | 422; sanitized `detail` entries, no raw submitted values |
+| Initial conversation budget exceeded | 422; fixed safe `detail` string |
+| Missing LLM config, provider/network failure, timeout, agent/tool limits | 503; fixed safe `detail` string |
+| Malformed completion, invalid/blank reply, unsupported capability | 502; fixed safe `detail` string |
+| Unexpected local processing error | 500; fixed safe `detail` string |
+
+Tool failures in a completed nonblank advisory turn may return 200 with an
+unverified/partial notice; they are not silently converted into empty catalog
+success. The response replaces the old `status/message` placeholder and is a
+breaking response change. See the [implemented API/error contract](docs/api-contracts.md),
+[consumer migration and approvals](docs/agent-chat-api-contract.md#consumer-migration-and-approval--proposed-rollout-not-deployed-behavior)
+and [evaluation instructions](docs/agent-evaluation.md).
 
 ## Configuration
 
@@ -126,11 +180,11 @@ Settings are cached for the process; restart after editing configuration.
 | `LLM_TIMEOUT` | `30` | Positive, finite timeout in seconds per HTTPX network operation |
 
 Never commit credentials. `.env` files are ignored by Git and excluded from the
-Docker build context. LLM credentials are optional for startup and legacy API
-endpoints; recommendation inference requires a configured service key. Blank LLM
-settings are treated as unset; incomplete configuration raises
-`LLMConfigurationError` only when `complete()` is called. Invalid nonempty URLs or
-timeouts are configuration validation errors. The API key uses Pydantic
+Docker build context. LLM credentials are optional for startup, health and legacy
+recommendation requests; recommendation inference requires a configured service key.
+Blank LLM settings are treated as unset; incomplete configuration raises
+`LLMConfigurationError` on LLM invocation and the chat API maps it to 503.
+Invalid nonempty URLs or timeouts are configuration validation errors. The API key uses Pydantic
 `SecretStr`; do not log raw credentials, headers or provider response bodies.
 
 ## LLM connection test
@@ -191,8 +245,9 @@ provider bodies; requests are not retried and redirects are not followed.
 a tool-only response still raises `LLMResponseError` on that path. The optional
 `ToolCallingLLMClient.complete_with_tools()` interface supports typed function calls
 and correlated tool-result messages on OpenAI-compatible providers. Streaming,
-multimodal messages and conversation storage are future work. The `/api/v1/chat`
-route is still a placeholder; use the snippet above to test the LLM connection.
+multimodal messages and conversation storage are future work. The snippet above
+checks text completions only; the application-owned chat agent additionally
+requires tool-calling support. Use SWE-167 live evaluation for catalog/tool behavior.
 
 ## Shopping-agent foundation
 
@@ -257,7 +312,9 @@ See [prompt revisions and manual evaluation](docs/prompts.md) for examples,
 expected behavior and tool-result boundaries.
 Unit tests establish orchestration, validated Backend mappings and output labeling,
 not certification of generated prose or a guarantee against model hallucinations.
-Stock is not supplied by the current catalog API and is never inferred.
+Stock and pricing timestamps are not projected into the current Agent DTOs and
+must not be inferred. The inspected Backend has newer availability/pricing fields;
+exposing those fields requires a separately agreed Agent contract.
 
 Invalid input schemas raise Pydantic `ValidationError`; invalid history order or
 input budget raises `AgentInputError`. LLM failures map to `AgentLLMError`, invalid,
@@ -304,8 +361,8 @@ decimal-string tool output, image URLs, typed specifications and pagination/trun
 Comparison uses multiple details calls; variant facts stay associated with their IDs.
 See [implemented behavior, Backend source inspection and remaining contract decisions](docs/backend-catalog-integration.md)
 and [tool definitions/offline sample](docs/tools.md). No cart/order/payment mutation.
-The public `/api/v1/chat` response remains unchanged until its generated-answer
-shape and error mapping are agreed.
+The chat route uses this configured agent through the implemented SWE-166
+request/result/error mapping, not the broader SWE-69 proposal.
 
 ## Docker
 
@@ -324,10 +381,13 @@ docker compose down
 Compose contains **only the AI service**, published at `127.0.0.1:8001` for local
 development. It fixes the container binding to `0.0.0.0:8001`. It works without
 a file-based `.env` when `RECOMMENDATION_SERVICE_KEY` is exported; the default Backend
-address is `http://backend:8000`, which need not
-resolve until a future integration actually sends requests. Compose also reads
+address is `http://backend:8000`, which must resolve for catalog reads. Compose reads
 `.env` for variable substitution: if you copied the local example, override its
 `localhost` Backend address when connecting containers on a shared network.
+Compose forwards optional `LLM_API_KEY`, `LLM_BASE_URL`, `LLM_MODEL` and `LLM_TIMEOUT`
+from the host environment/Compose `.env`. Missing values still permit startup;
+chat returns 503 until the LLM is configured. Do not print rendered Compose
+environment values containing real credentials into logs or review artifacts.
 
 Build and run the image independently:
 
@@ -335,6 +395,7 @@ Build and run the image independently:
 docker build -t electronics-ai-service:local .
 docker run --rm -p 127.0.0.1:8001:8001 \
   -e RECOMMENDATION_SERVICE_KEY \
+  -e LLM_API_KEY -e LLM_BASE_URL -e LLM_MODEL \
   -e BACKEND_API_BASE_URL=http://backend:8000 electronics-ai-service:local
 ```
 
@@ -354,13 +415,16 @@ unchanged into production. No Backend or database container is defined here.
 uv sync --locked
 uv run ruff check .
 uv run ruff format --check .
-uv run pytest
+uv run pytest -q
+git diff --check
 uv run python -c 'from ai_service.main import app; print(app.title)'
 ```
 
-Tests exercise lifespan startup, health, OpenAPI routing, placeholder responses
-and request validation with FastAPI TestClient. Endpoint tests reject outbound
-HTTP calls. LLM unit tests use HTTPX `MockTransport` for successful responses,
+Tests exercise lifespan startup, health, OpenAPI, generated chat, safe HTTP errors,
+legacy recommendation placeholders and validation with FastAPI TestClient.
+Tests reject real outbound network calls; HTTPX `MockTransport` exercises the
+complete Chat API → agent → LLM tools → Backend adapter → response pipeline.
+LLM unit tests use mock transport for successful responses,
 configuration failures, invalid responses, provider errors, timeouts and network
 failures; they use no real API keys or external services. To format source, run
 `uv run ruff format .`.
@@ -374,16 +438,30 @@ Tool tests cover schema/registry validation, fake product search/details, unknow
 tools, unavailable/missing/error outcomes, sanitized bounded results, recovery,
 call IDs, iteration limits and adapter request/response serialization.
 
+### Agent evaluation — SWE-167
+
+```bash
+uv run python scripts/evaluate_agent.py --mode deterministic --output /tmp/agent-eval/synthetic.json
+# After supplying actual Backend product IDs and available Backend/LLM services:
+uv run python scripts/evaluate_agent.py --mode live --cases /path/to/live-cases.json --output /tmp/agent-eval/live.json
+```
+
+See [evaluation cases, rubric and reporting template](docs/agent-evaluation.md).
+Preserved [SWE-167 evidence](docs/reports/swe-167-evaluation.md) separates automated
+success from three live scenarios that were not executed. Scripted answers and
+verified lookup outcomes do not establish model-quality or hallucination claims.
+SWE-167 remains In Progress until required live evidence and claim review exist.
+
 ## Integration and next steps
 
 The [SWE-69 Agent–Backend Integration Contract](docs/backend-api-contract-proposal.md)
 is a review-ready **DRAFT / PROPOSED**, with schema-checked synthetic examples and
 a [Decision Needed From Backend Team table](docs/backend-api-contract-proposal.md#8-decision-needed-from-backend-team).
-It does not approve Backend paths or change the current chat placeholder. See
-[CURRENT API behavior](docs/api-contracts.md) separately from future success/error
+It does not approve its illustrative Backend paths or replace SWE-166. See
+[CURRENT API behavior](docs/api-contracts.md) separately from the broader future
 payloads. SWE-165 implements the existing public catalog's routes, numbered pages
 and exact VND mappings; future service auth, cursor APIs, availability/freshness and
-chat HTTP mapping still require agreement. Cart/order/payment mutation is outside scope.
+expanded chat profile still require agreement. Cart/order/payment mutation is outside scope.
 
 The application lifespan owns a reusable Backend `httpx.AsyncClient`, exposed as
 `app.state.backend_client`, and a separate LLM HTTP pool through
@@ -394,16 +472,23 @@ HTTP status codes, and preserves HTTPX connection/timeout exceptions.
 response reads; the lifespan injects its tools into `app.state.shopping_agent`.
 
 Backend authenticates Customers and sends minimized request-scoped data to the protected
-`/internal/recommendations/*` endpoints. AI service authentication uses an environment
-credential, with restricted network exposure; it receives no Customer JWT or identity.
+`/internal/recommendations/*` endpoints. Those inference routes use their existing
+environment credential; that credential does not protect `/api/v1/chat`.
+The inference contract receives no Customer JWT or identity.
 The legacy `user_id` placeholder never resolves histories and is not used by frontend.
 See the [canonical inference contract and algorithm](docs/recommendation.md).
 
-See [architecture](docs/architecture.md) and
-[proposed API contracts](docs/api-contracts.md). The LLM connection layer and agent
-core are available independently; feature endpoints do not invoke them. Read-only
-product interfaces support Backend/fake/unavailable sources; the future SWE-69
-internal API and generated chat contract remain proposals.
+Chat has no implemented service-auth middleware. Backend owns customer
+authentication/authorization and permitted history. Teams must agree AI service
+identity/transport, internal exposure, external-provider data policy, consumer
+migration, and any expanded response budgets before production rollout. Public
+Backend catalog reads do not establish an inbound AI authentication contract.
+No new auth headers, credentials, or Backend endpoints are implied here.
+
+See [architecture](docs/architecture.md) and [implemented API contracts](docs/api-contracts.md).
+The LLM connection layer and agent core also remain available independently.
+Read-only product interfaces support Backend/fake/unavailable sources; the broader
+SWE-69 internal API and chat profile remain proposals.
 The hybrid recommendation engine is implemented; conversation memory and AI-owned
 business database models/migrations remain outside this service.
 

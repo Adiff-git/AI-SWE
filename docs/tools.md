@@ -5,7 +5,8 @@ These are internal tool/LLM interfaces. SWE-165 implements a real
 [mapping, source inspection and remaining decisions](backend-catalog-integration.md).
 Application lifespan wires the provider into `app.state.shopping_agent` using the
 shared Backend client. `create_product_tools()` without an injected provider remains
-unavailable; fake catalogs live only in tests. Public chat is still a placeholder.
+unavailable; fake catalogs live only in tests. SWE-166's chat API invokes this
+configured agent and exposes only evidence-backed IDs, not raw tool payloads.
 
 ## Definitions and execution
 
@@ -146,4 +147,5 @@ for precise variant, currency, image and specification behavior.
 
 The [SWE-69 contract proposal](backend-api-contract-proposal.md) remains unapproved.
 Its internal routes, cursor API, availability/freshness, service authentication,
-correlation and future chat HTTP/error contract are not implemented by SWE-165.
+correlation and broader chat HTTP/error profile are not implemented by SWE-165.
+The separate [minimal chat/error contract](agent-chat-api-contract.md) is implemented.

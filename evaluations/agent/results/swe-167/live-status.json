@@ -1,0 +1,37 @@
+{
+  "evaluation_date": "2026-11-27",
+  "status": "BLOCKED",
+  "jira_status": "IN_PROGRESS",
+  "reason": "BACKEND_UNAVAILABLE_DURING_CATALOG_PREREQUISITE_CHECK",
+  "prerequisite_evidence": "prerequisites.json",
+  "live_scenarios_executed": 0,
+  "actual_live_product_ids": [],
+  "actual_live_llm_requests": 0,
+  "quality_conclusion": "NOT_ASSESSED",
+  "cases": [
+    {
+      "id": "budget-laptop",
+      "status": "NOT_EXECUTED",
+      "reason": "No reachable Backend catalog or actual eligible product IDs",
+      "actual_product_ids": [],
+      "answer": null,
+      "tool_outcomes": []
+    },
+    {
+      "id": "specific-product",
+      "status": "NOT_EXECUTED",
+      "reason": "No reachable Backend catalog or actual product ID",
+      "actual_product_ids": [],
+      "answer": null,
+      "tool_outcomes": []
+    },
+    {
+      "id": "compare-products",
+      "status": "NOT_EXECUTED",
+      "reason": "No reachable Backend catalog or two actual product IDs",
+      "actual_product_ids": [],
+      "answer": null,
+      "tool_outcomes": []
+    }
+  ]
+}

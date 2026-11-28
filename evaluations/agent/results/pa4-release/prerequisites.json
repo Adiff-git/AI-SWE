@@ -1,0 +1,16 @@
+{
+  "checked_at": "2026-11-28T13:27:11.567459+00:00",
+  "probe": "BackendProductProvider.search_products(query=laptop, limit=5)",
+  "backend_requests": 1,
+  "backend_http_status": null,
+  "backend_status": "BACKEND_UNAVAILABLE",
+  "llm_requests": 0,
+  "llm_status": "NOT_EXECUTED",
+  "actual_product_ids": [],
+  "catalog_projection": null,
+  "credentials_recorded": false,
+  "settings_valid": true,
+  "backend_uses_localhost": true,
+  "llm_configuration_present": true,
+  "llm_credential_validity": "NOT_VERIFIED"
+}

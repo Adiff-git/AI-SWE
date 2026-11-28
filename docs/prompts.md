@@ -28,7 +28,8 @@ Catalog notices in `agent/conversation.py` are also Vietnamese. Backend lookup
 outcomes determine verified/partial/unavailable wording and request-local
 `AgentResult.catalog_evidence`; `catalog_verified` describes lookup outcomes, not
 all generated prose. See [SWE-165](backend-catalog-integration.md#outcomes-and-evidence).
-The public chat placeholder's text, schemas and behavior are unchanged.
+SWE-166's chat API returns the agent's answer and notice unchanged, with the
+verification flag and evidence-backed IDs; see [the implemented contract](agent-chat-api-contract.md).
 
 ## Revising prompts
 
@@ -65,7 +66,10 @@ Backend provenance and current public-catalog mappings are implemented in
 
 ## Manual evaluation — Vietnamese scenarios
 
-Use the real-provider `ask_agent()` example in README with configured LLM settings.
+The checklist below targets the **no-tool** `ask_agent()` example in README with
+configured LLM settings. For the application-owned tool-enabled agent, use the
+[SWE-167 budget/details/comparison evaluation](agent-evaluation.md) and actual
+Backend records; do not apply no-catalog expectations to successful catalog lookups.
 Change `AgentTurn.message` for each row; start with empty history except where
 noted. Evaluate `result.answer`, including the model's text after the fixed notice:
 the notice alone does not make fabricated claims acceptable. These evaluations

@@ -106,8 +106,9 @@ A successful empty search or missing product can therefore yield true and no IDs
 No lookups, fake/unavailable sources, or any failed lookup yield false.
 
 This flag describes lookup outcomes, not certification of every generated sentence,
-inventory, future price, freshness, or completeness of a search. Actual Backend
-catalog data does not provide availability/observation timestamps; none are invented.
+inventory, future price, freshness, or completeness of a search. The current Agent
+projection does not expose availability/pricing timestamps, even though newer
+Backend DTOs provide them; none are inferred or invented by the HTTP adapter.
 
 ### Evidence-backed product references
 

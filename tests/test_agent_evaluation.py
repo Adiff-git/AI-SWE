@@ -59,7 +59,7 @@ def test_synthetic_evaluation_cases(runner, suite, report, index):
     assert report["mode"] == "deterministic"
     assert report["status"] == "AUTOMATED_PASS" and report["automated_passes"] == 9
     assert len(report["manifest_sha256"]) == 64
-    assert report["prompt_version"] == "1.2.0"
+    assert report["prompt_version"] == "1.2.1"
     assert report["quality_conclusion"] == "NOT_ASSESSED"
     assert report["manual_review"] == "NOT_REVIEWED"
     assert case["id"] == suite.cases[index].id and case["status"] == "COMPLETED"

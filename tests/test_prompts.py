@@ -186,3 +186,12 @@ def test_system_prompt_counts_toward_agent_input_budget() -> None:
 
     asyncio.run(run())
     assert len(llm.calls) == 1
+
+
+def test_tool_prompt_instructs_concise_english_catalog_queries() -> None:
+    from ai_service.agent.prompts import system_prompt
+
+    prompt = system_prompt(with_tools=True)
+    assert "search_products" in prompt
+    assert "tiếng Anh" in prompt
+    assert "tiếng Anh" not in system_prompt(with_tools=False)

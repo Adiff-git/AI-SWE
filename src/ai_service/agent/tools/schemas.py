@@ -47,14 +47,58 @@ type ImageURL = Annotated[
 ]
 
 
+type SortOption = Literal["relevance", "price-asc", "price-desc", "name-asc", "name-desc"]
+type SpecOperator = Literal["eq", "gt", "gte", "lt", "lte", "between", "prefix", "contains"]
+
+
+class SpecFilterAlternative(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+    op: SpecOperator
+    value: ShortText | int | bool | Money | None = None
+    min: int | Money | None = None
+    max: int | Money | None = None
+    unit: ShortText | None = None
+
+    @model_validator(mode="after")
+    def validate_operand(self) -> SpecFilterAlternative:
+        if self.op == "between":
+            if self.value is not None or self.min is None or self.max is None:
+                raise ValueError("between requires min and max without value")
+            if Decimal(self.min) > Decimal(self.max):
+                raise ValueError("Specification min exceeds max")
+            return self
+        if self.min is not None or self.max is not None or self.value is None:
+            raise ValueError("Non-between operator requires value without min/max")
+        if isinstance(self.value, bool):
+            if self.op != "eq" or self.unit is not None:
+                raise ValueError("Boolean spec filter supports only eq without unit")
+        elif isinstance(self.value, str):
+            if self.op not in ("eq", "prefix", "contains") or self.unit is not None:
+                raise ValueError("Text spec filter supports eq/prefix/contains without unit")
+        elif self.op in ("prefix", "contains"):
+            raise ValueError("Numeric spec filter does not support prefix/contains")
+        return self
+
+
+class SpecFilterGroup(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+    key: Identifier
+    alternatives: list[SpecFilterAlternative] = Field(min_length=1, max_length=4)
+
+
 class SearchProductsArgs(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
 
     query: ShortText
     category: Identifier | None = None
+    brand_ids: list[Identifier] | None = Field(default=None, min_length=1, max_length=20)
     min_price: Money | None = Field(default=None, ge=0, le=Decimal("1e15"), allow_inf_nan=False)
     max_price: Money | None = Field(default=None, ge=0, le=Decimal("1e15"), allow_inf_nan=False)
     currency: Currency | None = None
+    sort: SortOption | None = None
+    spec_filters: list[SpecFilterGroup] | None = Field(default=None, min_length=1, max_length=8)
 
     @model_validator(mode="after")
     def validate_prices(self) -> SearchProductsArgs:
@@ -66,6 +110,12 @@ class SearchProductsArgs(BaseModel):
             and self.min_price > self.max_price
         ):
             raise ValueError("Minimum price exceeds maximum price")
+        if self.spec_filters is not None:
+            if self.category is None:
+                raise ValueError("spec_filters requires category")
+            keys = [group.key for group in self.spec_filters]
+            if len(set(keys)) != len(keys):
+                raise ValueError("Duplicate specification filter key")
         return self
 
 

@@ -76,9 +76,12 @@ def test_registry_definitions_and_json_schema() -> None:
     assert set(search.parameters["properties"]) == {
         "query",
         "category",
+        "brand_ids",
         "min_price",
         "max_price",
         "currency",
+        "sort",
+        "spec_filters",
     }
     assert details.parameters["required"] == ["product_id"]
     assert details.parameters["additionalProperties"] is False

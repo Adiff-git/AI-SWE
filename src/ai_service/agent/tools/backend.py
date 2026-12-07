@@ -24,6 +24,7 @@ from ai_service.agent.tools.schemas import (
     ProductVariant,
     SearchProductsArgs,
     ShortText,
+    SpecFilterGroup,
 )
 from ai_service.integrations.backend_client import (
     BackendResponseTooLarge,
@@ -193,6 +194,28 @@ def _catalog_id(value: str) -> str:
         raise UnsupportedProductFilter from None
 
 
+def _encode_spec_filters(groups: list[SpecFilterGroup]) -> str:
+    payload: list[dict[str, Any]] = []
+    for group in groups:
+        alts: list[dict[str, Any]] = []
+        for alt in group.alternatives:
+            item: dict[str, Any] = {"op": alt.op}
+            if alt.op == "between":
+                item["min"] = int(alt.min) if isinstance(alt.min, int) else float(alt.min)
+                item["max"] = int(alt.max) if isinstance(alt.max, int) else float(alt.max)
+            else:
+                val = alt.value
+                item["value"] = float(val) if isinstance(val, Decimal) else val
+            if alt.unit is not None:
+                item["unit"] = alt.unit
+            alts.append(item)
+        payload.append({"key": group.key, "alternatives": alts})
+    encoded = json.dumps(payload, separators=(",", ":"), ensure_ascii=False)
+    if len(encoded) > 4096:
+        raise UnsupportedProductFilter
+    return encoded
+
+
 class BackendProductProvider:
     source: Literal["backend"] = "backend"
 
@@ -200,7 +223,11 @@ class BackendProductProvider:
         self._client = client
 
     async def _read(
-        self, path: str, *, params: dict[str, str | int] | None = None, missing: bool = False
+        self,
+        path: str,
+        *,
+        params: dict[str, str | int] | list[tuple[str, str | int]] | None = None,
+        missing: bool = False,
     ) -> Any:
         try:
             async with self._client.stream("GET", path, params=params) as response:
@@ -248,14 +275,31 @@ class BackendProductProvider:
             raise UnsupportedProductFilter
         if arguments.currency not in (None, "VND"):
             raise UnsupportedProductFilter
-        params: dict[str, str | int] = {"q": arguments.query, "page": 0, "size": limit}
+        params: list[tuple[str, str | int]] = [
+            ("q", arguments.query),
+            ("page", 0),
+            ("size", limit),
+        ]
         if arguments.category is not None:
-            params["categoryId"] = _catalog_id(arguments.category)
+            params.append(("categoryId", _catalog_id(arguments.category)))
+        if arguments.brand_ids is not None:
+            seen_brands: set[str] = set()
+            for brand_id in arguments.brand_ids:
+                canonical = _catalog_id(brand_id)
+                if canonical not in seen_brands:
+                    seen_brands.add(canonical)
+                    params.append(("brandId", canonical))
         for name, value in [("minPrice", arguments.min_price), ("maxPrice", arguments.max_price)]:
             if value is not None:
                 if value != value.to_integral_value():
                     raise UnsupportedProductFilter
-                params[name] = format(value, ".0f")
+                params.append((name, format(value, ".0f")))
+        if arguments.sort is not None:
+            params.append(("sort", arguments.sort))
+        if arguments.spec_filters is not None:
+            if arguments.category is None:
+                raise UnsupportedProductFilter
+            params.append(("specFilters", _encode_spec_filters(arguments.spec_filters)))
         page = _Page.model_validate(await self._read("/api/products", params=params))
         if (
             page.page != 0

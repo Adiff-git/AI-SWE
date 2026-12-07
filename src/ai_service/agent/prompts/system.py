@@ -50,6 +50,8 @@ _WITH_TOOLS: Final[str] = (
     "trong giới hạn tool hiện có. Không dùng ID biến thể thay cho ID sản phẩm. "
     "Giá và thông số trong variants chỉ thuộc biến thể tương ứng; display price gắn với "
     "representative_variant_id, không phải giá cho mọi biến thể. "
+    "Có thể lọc theo brand_ids, sort (relevance, price-asc, price-desc, name-asc, name-desc) "
+    "và spec_filters (khi có category). "
     "Tiền là chuỗi thập phân chính xác; "
     "Backend hiện hỗ trợ VND nguyên đồng, không tự đổi tiền. category là UUID danh mục. "
     "truncated hoặc các cờ *_truncated cho biết kết quả chưa đầy đủ. "

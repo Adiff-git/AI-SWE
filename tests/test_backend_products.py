@@ -684,3 +684,83 @@ def test_backend_capability_alone_does_not_verify_no_tool_answer():
     result, requests, _ = agent_roundtrip(no_lookup=True)
     assert result.catalog_verified is False and not requests
     assert result.catalog_evidence == ()
+
+
+def test_search_forwards_brand_sort_and_spec_filters():
+    captured_urls: list[httpx.URL] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured_urls.append(request.url)
+        return httpx.Response(
+            200,
+            json={
+                "items": [
+                    {
+                        "id": PRODUCT_ID,
+                        "name": "Laptop Pro 16",
+                        "category": {"id": CATEGORY_ID, "name": "Laptop"},
+                        "primaryImageUrl": None,
+                        "displayPrice": {"amount": 15000000, "currency": "VND"},
+                        "representativeVariantId": VARIANT_ID,
+                    }
+                ],
+                "page": 0,
+                "size": 5,
+                "totalItems": 1,
+                "totalPages": 1,
+            },
+        )
+
+    async def run():
+        async with httpx.AsyncClient(
+            base_url="http://backend.test", transport=httpx.MockTransport(handler)
+        ) as client:
+            registry = create_product_tools(BackendProductProvider(client))
+            return await registry.execute(
+                call(
+                    "search_products",
+                    {
+                        "query": "laptop",
+                        "category": CATEGORY_ID,
+                        "brand_ids": [OTHER_ID, OTHER_ID],
+                        "sort": "price-asc",
+                        "spec_filters": [
+                            {
+                                "key": "ram_gb",
+                                "alternatives": [{"op": "gte", "value": 16, "unit": "GB"}],
+                            }
+                        ],
+                    },
+                )
+            )
+
+    result = asyncio.run(run())
+    assert result.status == "ok"
+    assert len(captured_urls) == 1
+    params = captured_urls[0].params
+    assert params.get_list("brandId") == [OTHER_ID]
+    assert params["sort"] == "price-asc"
+    assert json.loads(params["specFilters"]) == [
+        {"key": "ram_gb", "alternatives": [{"op": "gte", "value": 16, "unit": "GB"}]}
+    ]
+
+
+def test_search_rejects_spec_filters_without_category():
+    async def run():
+        async with httpx.AsyncClient(base_url="http://backend.test") as client:
+            registry = create_product_tools(BackendProductProvider(client))
+            return await registry.execute(
+                call(
+                    "search_products",
+                    {
+                        "query": "laptop",
+                        "spec_filters": [
+                            {"key": "ram_gb", "alternatives": [{"op": "eq", "value": 16}]}
+                        ],
+                    },
+                )
+            )
+
+    result = asyncio.run(run())
+    assert result.status == "error"
+    assert result.error_code == "invalid_arguments"

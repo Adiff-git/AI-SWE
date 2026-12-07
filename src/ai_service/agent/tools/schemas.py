@@ -134,6 +134,30 @@ class Price(BaseModel):
     currency: Currency
 
 
+class Availability(BaseModel):
+    model_config = ConfigDict(strict=True, extra="ignore", frozen=True)
+
+    available_quantity: int = Field(ge=0)
+    status: ShortText
+
+
+class VariantPricing(BaseModel):
+    model_config = ConfigDict(strict=True, extra="ignore", frozen=True)
+
+    original_price: Price | None = None
+    effective_price: Price | None = None
+    direct_unit_discount: Price | None = None
+    sale_percentage: Money | None = None
+    priced_at: ShortText | None = None
+
+
+class PriceRange(BaseModel):
+    model_config = ConfigDict(strict=True, extra="ignore", frozen=True)
+
+    minimum: Price | None = None
+    maximum: Price | None = None
+
+
 class ProductVariant(BaseModel):
     model_config = ConfigDict(strict=True, extra="ignore", frozen=True)
 
@@ -141,6 +165,8 @@ class ProductVariant(BaseModel):
     sku: ShortText
     options: dict[Identifier, ShortText] = Field(default_factory=dict, max_length=10)
     price: Price
+    availability: Availability | None = None
+    pricing: VariantPricing | None = None
     specifications: dict[Identifier, ShortText] = Field(default_factory=dict, max_length=10)
     specifications_truncated: bool = False
 
@@ -154,8 +180,16 @@ class Product(BaseModel):
     name: ShortText
     category: Identifier | None = None
     category_name: ShortText | None = None
+    brand_id: Identifier | None = None
+    brand_name: ShortText | None = None
     price: Price | None = None
     representative_variant_id: Identifier | None = None
+    availability: Availability | None = None
+    pricing: VariantPricing | None = None
+    price_range: PriceRange | None = None
+    average_rating: Money | None = None
+    review_count: int | None = None
+    units_sold: int | None = None
     primary_image_url: ImageURL | None = None
     images: list[ImageURL] = Field(default_factory=list, max_length=5)
     images_truncated: bool = False

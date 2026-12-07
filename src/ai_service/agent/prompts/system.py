@@ -50,6 +50,8 @@ _WITH_TOOLS: Final[str] = (
     "trong giới hạn tool hiện có. Không dùng ID biến thể thay cho ID sản phẩm. "
     "Giá và thông số trong variants chỉ thuộc biến thể tương ứng; display price gắn với "
     "representative_variant_id, không phải giá cho mọi biến thể. "
+    "Tồn kho (availability) và pricing theo biến thể chỉ có giá trị khi Backend trả về khác null; "
+    "không suy diễn số lượng tồn kho hoặc giảm giá khi thiếu dữ liệu. "
     "Có thể lọc theo brand_ids, sort (relevance, price-asc, price-desc, name-asc, name-desc) "
     "và spec_filters (khi có category). "
     "Tiền là chuỗi thập phân chính xác; "

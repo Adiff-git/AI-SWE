@@ -348,7 +348,7 @@ def test_complete_shopping_consultation(pipeline: Pipeline, scenario: str) -> No
                 PRICE_A if first_product else PRICE_B
             )
             assert product.primary_image_url is None and product.images == []
-            assert "availability" not in product.model_dump()
+            assert product.availability is None
             if isinstance(item.data, ProductSearchData):
                 assert product.specifications == {} and product.variants == []
             else:

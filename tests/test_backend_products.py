@@ -555,7 +555,7 @@ def test_absent_images_and_empty_specs_do_not_create_facts():
     product = result.data.product
     assert product.primary_image_url is None and product.images == []
     assert product.specifications == product.variants[0].specifications == {}
-    assert not hasattr(product, "availability")
+    assert product.availability is None
 
 
 def test_lifespan_wires_existing_agent(client):
@@ -702,6 +702,10 @@ def test_search_forwards_brand_sort_and_spec_filters():
                         "primaryImageUrl": None,
                         "displayPrice": {"amount": 15000000, "currency": "VND"},
                         "representativeVariantId": VARIANT_ID,
+                        "availability": {"availableQuantity": 5, "status": "IN_STOCK"},
+                        "averageRating": 4.75,
+                        "reviewCount": 12,
+                        "unitsSold": 40,
                     }
                 ],
                 "page": 0,
@@ -743,6 +747,77 @@ def test_search_forwards_brand_sort_and_spec_filters():
     assert json.loads(params["specFilters"]) == [
         {"key": "ram_gb", "alternatives": [{"op": "gte", "value": 16, "unit": "GB"}]}
     ]
+    product = result.data.products[0]
+    assert product.availability is not None
+    assert product.availability.available_quantity == 5
+    assert product.availability.status == "IN_STOCK"
+    assert str(product.average_rating) == "4.75"
+    assert product.review_count == 12
+    assert product.units_sold == 40
+
+
+def test_detail_maps_variant_availability_and_pricing_with_null_semantics():
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "id": PRODUCT_ID,
+                "name": "Laptop Pro 16",
+                "category": {"id": CATEGORY_ID, "name": "Laptop"},
+                "brand": {"id": OTHER_ID, "name": "Acer"},
+                "primaryImageUrl": None,
+                "priceRange": {
+                    "minimum": {
+                        "variantId": VARIANT_ID,
+                        "pricing": {
+                            "originalPrice": {"amount": 16000000, "currency": "VND"},
+                            "effectivePrice": {"amount": 14500000, "currency": "VND"},
+                            "directUnitDiscount": {"amount": 1500000, "currency": "VND"},
+                            "salePercentage": 9.38,
+                            "pricedAt": "2026-12-07T00:00:00Z",
+                        },
+                    },
+                    "maximum": None,
+                },
+                "variants": [
+                    {
+                        "id": VARIANT_ID,
+                        "sku": "LP16-16GB",
+                        "options": {"ram": "16GB"},
+                        "sellingPrice": {"amount": 14500000, "currency": "VND"},
+                        "technicalSpecifications": {"schema_version": 1, "values": {"ram_gb": 16}},
+                        "availability": {"availableQuantity": 0, "status": "OUT_OF_STOCK"},
+                        "pricing": {
+                            "originalPrice": {"amount": 16000000, "currency": "VND"},
+                            "effectivePrice": {"amount": 14500000, "currency": "VND"},
+                        },
+                    }
+                ],
+                "images": [],
+            },
+        )
+
+    async def run():
+        async with httpx.AsyncClient(
+            base_url="http://backend.test", transport=httpx.MockTransport(handler)
+        ) as client:
+            registry = create_product_tools(BackendProductProvider(client))
+            return await registry.execute(call("get_product_details", {"product_id": PRODUCT_ID}))
+
+    result = asyncio.run(run())
+    assert result.status == "ok"
+    product = result.data.product
+    assert product.brand_id == OTHER_ID
+    assert product.brand_name == "Acer"
+    assert product.availability is not None
+    assert product.availability.status == "OUT_OF_STOCK"
+    assert product.availability.available_quantity == 0
+    assert product.pricing is not None
+    assert product.pricing.effective_price.amount == Decimal("14500000")
+    assert product.pricing.direct_unit_discount is None
+    assert product.price_range is not None
+    assert product.price_range.minimum.amount == Decimal("14500000")
+    assert product.price_range.maximum is None
 
 
 def test_search_rejects_spec_filters_without_category():

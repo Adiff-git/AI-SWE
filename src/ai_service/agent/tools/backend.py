@@ -17,14 +17,17 @@ from ai_service.agent.tools.provider import (
     UnsupportedProductFilter,
 )
 from ai_service.agent.tools.schemas import (
+    Availability,
     ImageURL,
     Price,
+    PriceRange,
     Product,
     ProductSearchData,
     ProductVariant,
     SearchProductsArgs,
     ShortText,
     SpecFilterGroup,
+    VariantPricing,
 )
 from ai_service.integrations.backend_client import (
     BackendResponseTooLarge,
@@ -51,12 +54,69 @@ class _Category(_WireDTO):
     name: ShortText
 
 
+class _Brand(_WireDTO):
+    id: CatalogID
+    name: ShortText
+
+
+class _Availability(_WireDTO):
+    availableQuantity: int = Field(ge=0)
+    status: ShortText
+
+    def to_availability(self) -> Availability:
+        return Availability(available_quantity=self.availableQuantity, status=self.status)
+
+
 class _Price(_WireDTO):
     amount: int = Field(ge=0, lt=10**30)
     currency: Literal["VND"]
 
     def product_price(self) -> Price:
         return Price(amount=Decimal(self.amount), currency=self.currency)
+
+
+class _VariantPricing(_WireDTO):
+    originalPrice: _Price | None = None
+    effectivePrice: _Price | None = None
+    directUnitDiscount: _Price | None = None
+    salePercentage: Decimal | int | None = None
+    pricedAt: ShortText | None = None
+
+    def to_pricing(self) -> VariantPricing:
+        return VariantPricing(
+            original_price=self.originalPrice.product_price() if self.originalPrice else None,
+            effective_price=self.effectivePrice.product_price() if self.effectivePrice else None,
+            direct_unit_discount=(
+                self.directUnitDiscount.product_price() if self.directUnitDiscount else None
+            ),
+            sale_percentage=(
+                Decimal(self.salePercentage) if self.salePercentage is not None else None
+            ),
+            priced_at=self.pricedAt,
+        )
+
+
+class _PriceRangeEndpoint(_WireDTO):
+    variantId: CatalogID
+    pricing: _VariantPricing | None = None
+
+
+class _PriceRange(_WireDTO):
+    minimum: _PriceRangeEndpoint | None = None
+    maximum: _PriceRangeEndpoint | None = None
+
+    def to_price_range(self) -> PriceRange:
+        min_price = (
+            self.minimum.pricing.effectivePrice.product_price()
+            if self.minimum and self.minimum.pricing and self.minimum.pricing.effectivePrice
+            else None
+        )
+        max_price = (
+            self.maximum.pricing.effectivePrice.product_price()
+            if self.maximum and self.maximum.pricing and self.maximum.pricing.effectivePrice
+            else None
+        )
+        return PriceRange(minimum=min_price, maximum=max_price)
 
 
 class _Summary(_WireDTO):
@@ -78,6 +138,12 @@ class _Summary(_WireDTO):
 class _Listing(_Summary):
     displayPrice: _Price | None
     representativeVariantId: CatalogID | None
+    availability: _Availability | None = None
+    pricing: _VariantPricing | None = None
+    priceRange: _PriceRange | None = None
+    averageRating: Decimal | int | None = None
+    reviewCount: int | None = Field(default=None, ge=0)
+    unitsSold: int | None = Field(default=None, ge=0)
 
     @model_validator(mode="after")
     def paired_price(self) -> Self:
@@ -137,6 +203,8 @@ class _Variant(_WireDTO):
     options: dict[str, str]
     sellingPrice: _Price
     technicalSpecifications: _Specifications
+    availability: _Availability | None = None
+    pricing: _VariantPricing | None = None
 
     def product_variant(self) -> ProductVariant:
         specifications, truncated = self.technicalSpecifications.texts()
@@ -145,6 +213,8 @@ class _Variant(_WireDTO):
             sku=self.sku,
             options=self.options,
             price=self.sellingPrice.product_price(),
+            availability=self.availability.to_availability() if self.availability else None,
+            pricing=self.pricing.to_pricing() if self.pricing else None,
             specifications=specifications,
             specifications_truncated=truncated,
         )
@@ -156,6 +226,8 @@ class _Image(_WireDTO):
 
 
 class _Detail(_Summary):
+    brand: _Brand | None = None
+    priceRange: _PriceRange | None = None
     variants: list[_Variant] = Field(min_length=1)
     images: list[_Image]
 
@@ -316,6 +388,14 @@ class BackendProductProvider:
                     **item.product_fields(),
                     price=item.displayPrice.product_price() if item.displayPrice else None,
                     representative_variant_id=item.representativeVariantId,
+                    availability=item.availability.to_availability() if item.availability else None,
+                    pricing=item.pricing.to_pricing() if item.pricing else None,
+                    price_range=item.priceRange.to_price_range() if item.priceRange else None,
+                    average_rating=(
+                        Decimal(item.averageRating) if item.averageRating is not None else None
+                    ),
+                    review_count=item.reviewCount,
+                    units_sold=item.unitsSold,
                 )
                 for item in page.items
             ],
@@ -336,9 +416,14 @@ class BackendProductProvider:
         single = variants[0] if len(variants) == 1 else None
         return Product(
             **detail.product_fields(),
+            brand_id=detail.brand.id if detail.brand else None,
+            brand_name=detail.brand.name if detail.brand else None,
             # Multiple variants have no single authoritative product price/spec.
             price=single.price if single else None,
             representative_variant_id=single.variant_id if single else None,
+            availability=single.availability if single else None,
+            pricing=single.pricing if single else None,
+            price_range=detail.priceRange.to_price_range() if detail.priceRange else None,
             specifications=single.specifications if single else {},
             specifications_truncated=single.specifications_truncated if single else False,
             variants=variants[:5],

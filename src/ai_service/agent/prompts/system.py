@@ -53,7 +53,7 @@ _WITH_TOOLS: Final[str] = (
     "Tồn kho (availability) và pricing theo biến thể chỉ có giá trị khi Backend trả về khác null; "
     "không suy diễn số lượng tồn kho hoặc giảm giá khi thiếu dữ liệu. "
     "Có thể lọc theo brand_ids, sort (relevance, price-asc, price-desc, name-asc, name-desc) "
-    "và spec_filters (khi có category). "
+    "và spec_filters (khi có category); dùng list_categories để lấy category ID hợp lệ. "
     "Tiền là chuỗi thập phân chính xác; "
     "Backend hiện hỗ trợ VND nguyên đồng, không tự đổi tiền. category là UUID danh mục. "
     "truncated hoặc các cờ *_truncated cho biết kết quả chưa đầy đủ. "

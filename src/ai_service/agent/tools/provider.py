@@ -4,6 +4,8 @@ from collections.abc import Sequence
 from typing import Protocol
 
 from ai_service.agent.tools.schemas import (
+    CategoryItem,
+    CategoryListData,
     Product,
     ProductSearchData,
     SearchProductsArgs,
@@ -22,6 +24,8 @@ class ProductProvider(Protocol):
     ) -> Sequence[Product] | ProductSearchData: ...
 
     async def get_product_details(self, product_id: str) -> Product | None: ...
+
+    async def list_categories(self) -> Sequence[CategoryItem] | CategoryListData: ...
 
 
 class ProductProviderUnavailable(Exception):
@@ -49,4 +53,7 @@ class UnavailableProductProvider:
         raise ProductProviderUnavailable
 
     async def get_product_details(self, product_id: str) -> Product | None:
+        raise ProductProviderUnavailable
+
+    async def list_categories(self) -> Sequence[CategoryItem]:
         raise ProductProviderUnavailable

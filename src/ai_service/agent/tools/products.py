@@ -5,6 +5,9 @@ from collections.abc import Sequence
 from ai_service.agent.tools.provider import ProductProvider, UnavailableProductProvider
 from ai_service.agent.tools.registry import Tool, ToolRegistry
 from ai_service.agent.tools.schemas import (
+    CategoryItem,
+    CategoryListData,
+    ListCategoriesArgs,
     Product,
     ProductDetailsArgs,
     ProductDetailsData,
@@ -44,6 +47,20 @@ def create_product_tools(
             raise ValueError("Product identifier mismatch")
         return ProductDetailsData(product=validated)
 
+    async def categories(_arguments: ListCategoriesArgs) -> CategoryListData:
+        items = await provider.list_categories()
+        if isinstance(items, CategoryListData):
+            return CategoryListData.model_validate(items.model_dump(warnings=False))
+        if not isinstance(items, Sequence) or isinstance(items, (str, bytes)):
+            raise ValueError("Invalid category list result")
+        validated = [
+            CategoryItem.model_validate(
+                item.model_dump(warnings=False) if isinstance(item, CategoryItem) else item
+            )
+            for item in items[:50]
+        ]
+        return CategoryListData(categories=validated, truncated=len(items) > 50)
+
     registry.register(
         Tool(
             name="search_products",
@@ -66,6 +83,19 @@ def create_product_tools(
             ),
             arguments=ProductDetailsArgs,
             handler=details,
+            source=provider.source,
+        )
+    )
+    registry.register(
+        Tool(
+            name="list_categories",
+            description=(
+                "Liệt kê toàn bộ danh mục sản phẩm hiện có từ Backend (category_id và name); "
+                "gọi tool này khi người dùng hỏi danh sách danh mục hoặc cần lấy category ID "
+                "hợp lệ trước khi lọc bằng search_products."
+            ),
+            arguments=ListCategoriesArgs,
+            handler=categories,
             source=provider.source,
         )
     )

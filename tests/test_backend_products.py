@@ -660,7 +660,7 @@ def test_comparison_uses_existing_detail_tools_and_verified_backend_evidence():
     assert "source=backend" in messages[0]["content"]
     assert "Chưa có kết nối Backend thật" not in messages[0]["content"]
     assert all(json.loads(m["content"])["source"] == "backend" for m in messages[-2:])
-    assert len(llm_requests[0]["tools"]) == 2  # No comparison/mutation tool.
+    assert len(llm_requests[0]["tools"]) == 3  # Read-only catalog tools only.
 
 
 def test_one_success_does_not_certify_failed_comparison():
@@ -839,3 +839,29 @@ def test_search_rejects_spec_filters_without_category():
     result = asyncio.run(run())
     assert result.status == "error"
     assert result.error_code == "invalid_arguments"
+
+
+def test_list_categories_maps_backend_categories():
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/api/categories"
+        return httpx.Response(
+            200,
+            json=[
+                {"id": CATEGORY_ID, "name": "Laptop", "parentCategoryId": None},
+                {"id": OTHER_ID, "name": "Gaming Laptop", "parentCategoryId": CATEGORY_ID},
+            ],
+        )
+
+    async def run():
+        async with httpx.AsyncClient(
+            base_url="http://backend.test", transport=httpx.MockTransport(handler)
+        ) as client:
+            registry = create_product_tools(BackendProductProvider(client))
+            return await registry.execute(call("list_categories", {}))
+
+    result = asyncio.run(run())
+    assert result.status == "ok"
+    assert len(result.data.categories) == 2
+    assert result.data.categories[0].category_id == CATEGORY_ID
+    assert result.data.categories[0].parent_category_id is None
+    assert result.data.categories[1].parent_category_id == CATEGORY_ID

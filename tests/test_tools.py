@@ -69,8 +69,8 @@ def reject_network(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_registry_definitions_and_json_schema() -> None:
     registry = create_product_tools()
-    assert registry.names() == ("search_products", "get_product_details")
-    search, details = registry.definitions()
+    assert registry.names() == ("search_products", "get_product_details", "list_categories")
+    search, details, _categories = registry.definitions()
     assert search.parameters["required"] == ["query"]
     assert search.parameters["additionalProperties"] is False
     assert set(search.parameters["properties"]) == {

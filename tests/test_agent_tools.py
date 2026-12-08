@@ -58,7 +58,11 @@ class ScriptedLLM:
         *,
         tool_choice: Literal["auto", "none"] = "auto",
     ) -> ToolLLMResponse:
-        assert [tool.name for tool in tools] == ["search_products", "get_product_details"]
+        assert [tool.name for tool in tools] == [
+            "search_products",
+            "get_product_details",
+            "list_categories",
+        ]
         index = len(self.calls)
         self.calls.append((tuple(m.model_copy(deep=True) for m in messages), tool_choice))
         assert index < len(self.replies), "Agent exceeded the scripted LLM call bound"

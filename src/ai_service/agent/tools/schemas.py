@@ -125,6 +125,18 @@ class ProductDetailsArgs(BaseModel):
     product_id: Identifier
 
 
+class ListCategoriesArgs(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+
+class CategoryItem(BaseModel):
+    model_config = ConfigDict(strict=True, extra="ignore", frozen=True)
+
+    category_id: Identifier
+    name: ShortText
+    parent_category_id: Identifier | None = None
+
+
 class Price(BaseModel):
     """Exact currency units, serialized as decimal strings; not a payment contract."""
 
@@ -212,7 +224,14 @@ class ProductDetailsData(BaseModel):
     product: Product
 
 
-type ToolData = ProductSearchData | ProductDetailsData
+class CategoryListData(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+    categories: list[CategoryItem] = Field(max_length=50)
+    truncated: bool = False
+
+
+type ToolData = ProductSearchData | ProductDetailsData | CategoryListData
 
 
 class ToolResult(BaseModel):

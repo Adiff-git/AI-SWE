@@ -18,6 +18,8 @@ from ai_service.agent.tools.provider import (
 )
 from ai_service.agent.tools.schemas import (
     Availability,
+    CategoryItem,
+    CategoryListData,
     ImageURL,
     Price,
     PriceRange,
@@ -52,6 +54,17 @@ class _WireDTO(BaseModel):
 class _Category(_WireDTO):
     id: CatalogID
     name: ShortText
+
+
+class _CategoryListItem(_Category):
+    parentCategoryId: CatalogID | None = None
+
+    def to_category_item(self) -> CategoryItem:
+        return CategoryItem(
+            category_id=self.id,
+            name=self.name,
+            parent_category_id=self.parentCategoryId,
+        )
 
 
 class _Brand(_WireDTO):
@@ -431,3 +444,12 @@ class BackendProductProvider:
             images=[image.url for image in detail.images[:5]],
             images_truncated=len(detail.images) > 5,
         )
+
+    async def list_categories(self) -> CategoryListData:
+        payload = await self._read("/api/categories")
+        if not isinstance(payload, list):
+            raise InvalidProductPayload
+        items = [_CategoryListItem.model_validate(entry).to_category_item() for entry in payload]
+        if len({item.category_id for item in items}) != len(items):
+            raise InvalidProductPayload
+        return CategoryListData(categories=items[:50], truncated=len(items) > 50)

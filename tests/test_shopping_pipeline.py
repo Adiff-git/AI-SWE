@@ -313,6 +313,7 @@ def test_complete_shopping_consultation(pipeline: Pipeline, scenario: str) -> No
         assert [tool["function"]["name"] for tool in request["tools"]] == [
             "search_products",
             "get_product_details",
+            "list_categories",
         ]
     tool_messages = [message for message in final["messages"] if message["role"] == "tool"]
     assert [message["tool_call_id"] for message in tool_messages] == [

@@ -22,6 +22,11 @@ from ai_service.agent.exceptions import (
     AgentReplyError,
     AgentTimeoutError,
 )
+from ai_service.agent.followup import (
+    extract_history_product_references,
+    format_untrusted_followup_hint,
+    has_followup_reference_cue,
+)
 from ai_service.agent.prompts import build_messages
 from ai_service.agent.tools import ToolRegistry
 from ai_service.agent.tools.schemas import ToolResult
@@ -29,6 +34,7 @@ from ai_service.integrations.llm import (
     AssistantMessage,
     LLMClient,
     LLMError,
+    LLMMessage,
     LLMResponse,
     ToolCallingLLMClient,
     ToolConversationMessage,
@@ -109,6 +115,20 @@ class ShoppingAgent:
         registry = cast(ToolRegistry, self._tools)
         llm = cast(ToolCallingLLMClient, self._llm)
         definitions = registry.definitions()
+        if turn.history and has_followup_reference_cue(turn.message):
+            refs = extract_history_product_references(turn.history)
+            if refs:
+                hint = format_untrusted_followup_hint(refs)
+                candidate_messages = [
+                    *messages[:-1],
+                    LLMMessage(role="user", content=f"{messages[-1].content}\n\n{hint}"),
+                ]
+                candidate_context = {
+                    "messages": [message.model_dump() for message in candidate_messages],
+                    "tools": [definition.model_dump() for definition in definitions],
+                }
+                if len(json.dumps(candidate_context, ensure_ascii=False)) <= MAX_INPUT_CHARS:
+                    messages = candidate_messages
         seen_ids: set[str] = set()
         evidence: list[ToolResult] = []
         for round_index in range(MAX_TOOL_ROUNDS + 1):

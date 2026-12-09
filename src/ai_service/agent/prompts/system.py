@@ -64,7 +64,12 @@ _WITH_TOOLS: Final[str] = (
     "chỉ dùng 1–2 từ khóa loại sản phẩm tiếng Anh (ví dụ laptop, mouse, charger; "
     "không thêm từ mục đích như programming, study, office). Nếu kết quả rỗng, "
     "gọi lại search_products với từ khóa đơn giản nhất (ví dụ laptop) trước khi trả lời. "
-    "Không yêu cầu lại vô hạn; khi hết lượt tool, trả lời ngắn gọn theo bằng chứng hiện có."
+    "Không yêu cầu lại vô hạn; khi hết lượt tool, trả lời ngắn gọn theo bằng chứng hiện có. "
+    "Khi người dùng hỏi nối tiếp bằng số thứ tự hoặc tên sản phẩm từ lượt trước "
+    "(ví dụ mẫu thứ 1, cái đầu, so sánh 2 mẫu trên), ánh xạ theo thứ tự danh sách gần nhất "
+    "của trợ lý, luôn gọi lại get_product_details (theo UUID) hoặc search_products (theo tên) "
+    "ở lượt hiện tại để xác minh giá/tồn kho mới nhất; nếu vượt quá số lượng đã nêu hoặc mơ hồ, "
+    "hãy hỏi lại để làm rõ."
 )
 
 

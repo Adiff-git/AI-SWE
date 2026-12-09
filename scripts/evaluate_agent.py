@@ -34,6 +34,7 @@ from ai_service.agent.tools.schemas import (
     Money,
     ProductDetailsArgs,
     ProductDetailsData,
+    ProductReviewsArgs,
     SearchProductsArgs,
 )
 from ai_service.core.config import Settings
@@ -138,6 +139,12 @@ class RecordingProvider:
         self.reference.append({"name": "list_categories", "data": dumped})
         return data
 
+    async def get_product_reviews(self, arguments, *, limit):
+        data = await self.provider.get_product_reviews(arguments, limit=limit)
+        dumped = data.model_dump(mode="json") if data else None
+        self.reference.append({"name": "get_product_reviews", "data": dumped})
+        return data
+
 
 class RecordingLLM:
     def __init__(self, client):
@@ -157,6 +164,7 @@ class RecordingLLM:
                 "search_products": SearchProductsArgs,
                 "get_product_details": ProductDetailsArgs,
                 "list_categories": ListCategoriesArgs,
+                "get_product_reviews": ProductReviewsArgs,
             }
             try:
                 arguments = (
@@ -194,6 +202,7 @@ def assess(case: Case, result: AgentResult, calls: list[dict], reference: list[d
         "search_products",
         "get_product_details",
         "list_categories",
+        "get_product_reviews",
     }
     selected &= all(call["arguments"] is not None for call in calls)
     search_calls = [call["arguments"] for call in calls if call["name"] == "search_products"]

@@ -62,6 +62,7 @@ class ScriptedLLM:
             "search_products",
             "get_product_details",
             "list_categories",
+            "get_product_reviews",
         ]
         index = len(self.calls)
         self.calls.append((tuple(m.model_copy(deep=True) for m in messages), tool_choice))

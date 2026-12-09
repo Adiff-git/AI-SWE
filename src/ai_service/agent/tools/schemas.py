@@ -27,6 +27,12 @@ type ShortText = Annotated[
     ),
 ]
 type Currency = Annotated[str, StringConstraints(pattern=r"^[A-Z]{3}$")]
+type ReviewText = Annotated[
+    str,
+    StringConstraints(
+        strip_whitespace=True, min_length=1, max_length=300, pattern=r"^[^\x00-\x1f\x7f]+$"
+    ),
+]
 type ToolSource = Literal["backend", "fake", "unavailable"]
 
 
@@ -137,6 +143,24 @@ class CategoryItem(BaseModel):
     parent_category_id: Identifier | None = None
 
 
+class ProductReviewsArgs(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+    product_id: Identifier
+    rating: int | None = Field(default=None, ge=1, le=5)
+    sort: Literal["createdAt,desc", "createdAt,asc", "rating,desc", "rating,asc"] | None = None
+
+
+class ProductReviewItem(BaseModel):
+    model_config = ConfigDict(strict=True, extra="ignore", frozen=True)
+
+    rating: int = Field(ge=1, le=5)
+    comment: ReviewText | None = None
+    comment_truncated: bool = False
+    verified_purchase: bool = False
+    purchased_options: dict[Identifier, ShortText] = Field(default_factory=dict, max_length=10)
+
+
 class Price(BaseModel):
     """Exact currency units, serialized as decimal strings; not a payment contract."""
 
@@ -231,7 +255,18 @@ class CategoryListData(BaseModel):
     truncated: bool = False
 
 
-type ToolData = ProductSearchData | ProductDetailsData | CategoryListData
+class ProductReviewsData(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+    product_id: Identifier
+    review_count: int = Field(ge=0)
+    average_rating: Money | None = None
+    rating_distribution: dict[str, int] = Field(default_factory=dict)
+    reviews: list[ProductReviewItem] = Field(default_factory=list, max_length=5)
+    reviews_truncated: bool = False
+
+
+type ToolData = ProductSearchData | ProductDetailsData | CategoryListData | ProductReviewsData
 
 
 class ToolResult(BaseModel):

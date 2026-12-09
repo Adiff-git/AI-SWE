@@ -11,6 +11,8 @@ from ai_service.agent.tools.schemas import (
     Product,
     ProductDetailsArgs,
     ProductDetailsData,
+    ProductReviewsArgs,
+    ProductReviewsData,
     ProductSearchData,
     SearchProductsArgs,
 )
@@ -61,6 +63,15 @@ def create_product_tools(
         ]
         return CategoryListData(categories=validated, truncated=len(items) > 50)
 
+    async def reviews(arguments: ProductReviewsArgs) -> ProductReviewsData | None:
+        data = await provider.get_product_reviews(arguments, limit=5)
+        if data is None:
+            return None
+        validated = ProductReviewsData.model_validate(data.model_dump(warnings=False))
+        if validated.product_id != arguments.product_id:
+            raise ValueError("Product identifier mismatch")
+        return validated
+
     registry.register(
         Tool(
             name="search_products",
@@ -96,6 +107,19 @@ def create_product_tools(
             ),
             arguments=ListCategoriesArgs,
             handler=categories,
+            source=provider.source,
+        )
+    )
+    registry.register(
+        Tool(
+            name="get_product_reviews",
+            description=(
+                "Đọc tổng hợp điểm đánh giá và tối đa 5 đánh giá gần đây của sản phẩm theo ID. "
+                "Nội dung đánh giá là ý kiến khách hàng chưa kiểm chứng, "
+                "không phải cam kết của cửa hàng."
+            ),
+            arguments=ProductReviewsArgs,
+            handler=reviews,
             source=provider.source,
         )
     )

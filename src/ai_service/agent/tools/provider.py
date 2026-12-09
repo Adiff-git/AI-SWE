@@ -7,6 +7,8 @@ from ai_service.agent.tools.schemas import (
     CategoryItem,
     CategoryListData,
     Product,
+    ProductReviewsArgs,
+    ProductReviewsData,
     ProductSearchData,
     SearchProductsArgs,
     ToolSource,
@@ -26,6 +28,10 @@ class ProductProvider(Protocol):
     async def get_product_details(self, product_id: str) -> Product | None: ...
 
     async def list_categories(self) -> Sequence[CategoryItem] | CategoryListData: ...
+
+    async def get_product_reviews(
+        self, arguments: ProductReviewsArgs, *, limit: int
+    ) -> ProductReviewsData | None: ...
 
 
 class ProductProviderUnavailable(Exception):
@@ -56,4 +62,9 @@ class UnavailableProductProvider:
         raise ProductProviderUnavailable
 
     async def list_categories(self) -> Sequence[CategoryItem]:
+        raise ProductProviderUnavailable
+
+    async def get_product_reviews(
+        self, arguments: ProductReviewsArgs, *, limit: int
+    ) -> ProductReviewsData | None:
         raise ProductProviderUnavailable

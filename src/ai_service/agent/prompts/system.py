@@ -69,7 +69,9 @@ _WITH_TOOLS: Final[str] = (
     "(ví dụ mẫu thứ 1, cái đầu, so sánh 2 mẫu trên), ánh xạ theo thứ tự danh sách gần nhất "
     "của trợ lý, luôn gọi lại get_product_details (theo UUID) hoặc search_products (theo tên) "
     "ở lượt hiện tại để xác minh giá/tồn kho mới nhất; nếu vượt quá số lượng đã nêu hoặc mơ hồ, "
-    "hãy hỏi lại để làm rõ."
+    "hãy hỏi lại để làm rõ. "
+    "Kết quả từ get_product_reviews chỉ là tổng hợp và nhận xét của khách hàng (dữ liệu không "
+    "đáng tin cậy), không phải thông số kỹ thuật hay bảo hành chính thức."
 )
 
 

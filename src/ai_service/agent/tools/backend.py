@@ -5,6 +5,7 @@ Only fixed GET paths use the injected, application-owned HTTPX pool.
 """
 
 import json
+import re
 from decimal import Decimal
 from typing import Annotated, Any, Literal, Self
 
@@ -24,6 +25,9 @@ from ai_service.agent.tools.schemas import (
     Price,
     PriceRange,
     Product,
+    ProductReviewItem,
+    ProductReviewsArgs,
+    ProductReviewsData,
     ProductSearchData,
     ProductVariant,
     SearchProductsArgs,
@@ -245,6 +249,41 @@ class _Detail(_Summary):
     images: list[_Image]
 
 
+class _RatingSummary(_WireDTO):
+    reviewCount: int = Field(ge=0)
+    averageRating: Decimal | int | None = None
+    ratingDistribution: dict[str, int] = Field(default_factory=dict)
+
+
+class _ReviewItem(_WireDTO):
+    rating: int = Field(ge=1, le=5)
+    comment: str | None = None
+    verifiedPurchase: bool = False
+    purchasedOptions: dict[str, str] | None = None
+
+
+class _ReviewPage(_WireDTO):
+    items: list[_ReviewItem]
+    page: int = Field(ge=0, le=2**31 - 1)
+    size: int = Field(ge=1, le=100)
+    totalElements: int = Field(ge=0, le=2**63 - 1)
+    totalPages: int = Field(ge=0, le=2**31 - 1)
+
+
+_CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]+")
+
+
+def _sanitize_review_comment(raw: str | None) -> tuple[str | None, bool]:
+    if raw is None:
+        return None, False
+    cleaned = " ".join(_CONTROL_CHARS_RE.sub(" ", raw).split())
+    if not cleaned:
+        return None, False
+    if len(cleaned) > 300:
+        return cleaned[:300].rstrip() or None, True
+    return cleaned, False
+
+
 def _reject_constant(value: str) -> None:
     raise InvalidProductPayload
 
@@ -453,3 +492,56 @@ class BackendProductProvider:
         if len({item.category_id for item in items}) != len(items):
             raise InvalidProductPayload
         return CategoryListData(categories=items[:50], truncated=len(items) > 50)
+
+    async def get_product_reviews(
+        self, arguments: ProductReviewsArgs, *, limit: int = 5
+    ) -> ProductReviewsData | None:
+        if not 1 <= limit <= 5:
+            raise UnsupportedProductFilter
+        pid = _catalog_id(arguments.product_id)
+        summary_payload = await self._read(f"/api/products/{pid}/rating-summary", missing=True)
+        if summary_payload is None:
+            return None
+        summary = _RatingSummary.model_validate(summary_payload)
+
+        params: dict[str, str | int] = {"page": 0, "size": limit}
+        if arguments.sort is not None:
+            params["sort"] = arguments.sort
+        if arguments.rating is not None:
+            params["rating"] = arguments.rating
+        reviews_payload = await self._read(
+            f"/api/products/{pid}/reviews", params=params, missing=True
+        )
+        if reviews_payload is None:
+            return None
+        page = _ReviewPage.model_validate(reviews_payload)
+        if page.page != 0 or page.size != limit or len(page.items) > limit:
+            raise InvalidProductPayload
+
+        reviews: list[ProductReviewItem] = []
+        for entry in page.items:
+            comment, truncated = _sanitize_review_comment(entry.comment)
+            options = {
+                str(k): _SHORT_TEXT.validate_python(" ".join(_CONTROL_CHARS_RE.sub(" ", v).split()))
+                for k, v in list((entry.purchasedOptions or {}).items())[:10]
+                if k.strip() and v.strip()
+            }
+            reviews.append(
+                ProductReviewItem(
+                    rating=entry.rating,
+                    comment=comment,
+                    comment_truncated=truncated,
+                    verified_purchase=entry.verifiedPurchase,
+                    purchased_options=options,
+                )
+            )
+        return ProductReviewsData(
+            product_id=pid,
+            review_count=summary.reviewCount,
+            average_rating=(
+                Decimal(summary.averageRating) if summary.averageRating is not None else None
+            ),
+            rating_distribution=summary.ratingDistribution,
+            reviews=reviews,
+            reviews_truncated=page.totalElements > len(reviews),
+        )

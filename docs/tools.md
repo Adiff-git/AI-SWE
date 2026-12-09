@@ -21,8 +21,12 @@ no eval, dynamic import, arbitrary HTTP/URL tool, or cart/order/payment handler.
 
 | Tool | Arguments | Result data |
 | --- | --- | --- |
-| `search_products` | Required `query` (1–200 characters), optional `category` (1–128), `min_price`, `max_price`, `currency` | Up to five product DTOs and `truncated` |
+| `search_products` | Required `query` (1–200 characters), optional `category` (1–128), `brand_ids`, `min_price`, `max_price`, `currency`, `sort`, `spec_filters` | Up to five product DTOs and `truncated` |
 | `get_product_details` | Required `product_id` (1–128 characters; Backend requires lowercase UUID) | One product DTO with variant details, or `not_found` |
+| `list_categories` | Empty strict object `{}` | Up to 50 category DTOs (`category_id`, `name`, `parent_category_id`) and `truncated` |
+| `get_product_reviews` | Required `product_id`, optional `rating` (1–5), `sort` | Rating summary and up to 5 sanitized reviews (no author PII/images), or `not_found` |
+
+> **Note on `get_similar_products` (A08):** Backend's `GET /api/products/{productId}/similar` synchronously invokes `AI-SWE` `POST /internal/recommendations`. Exposing it as a chat tool would create a re-entrant service callback loop (`Backend → AI /api/v1/chat → Backend /similar → AI /internal/recommendations`) inside the 5-second tool timeout and couple `agent` to `recommendation`. It remains deferred; use `search_products` with `category`, `brand_ids`, `max_price`, and `sort` for alternatives.
 
 Unknown argument fields, wrong types, blank/control-character text, malformed or
 non-object JSON, duplicate JSON keys and non-finite numbers are rejected. Price

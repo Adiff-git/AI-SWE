@@ -29,6 +29,8 @@ from ai_service.agent.prompts.system import SYSTEM_PROMPT_VERSION
 from ai_service.agent.tools import BackendProductProvider, create_product_tools
 from ai_service.agent.tools.backend import CatalogID
 from ai_service.agent.tools.schemas import (
+    CategoryListData,
+    ListCategoriesArgs,
     Money,
     ProductDetailsArgs,
     ProductDetailsData,
@@ -127,6 +129,15 @@ class RecordingProvider:
         self.reference.append({"name": "get_product_details", "data": data})
         return product
 
+    async def list_categories(self):
+        data = await self.provider.list_categories()
+        if isinstance(data, CategoryListData):
+            dumped = data.model_dump(mode="json")
+        else:
+            dumped = CategoryListData(categories=list(data)).model_dump(mode="json")
+        self.reference.append({"name": "list_categories", "data": dumped})
+        return data
+
 
 class RecordingLLM:
     def __init__(self, client):
@@ -145,6 +156,7 @@ class RecordingLLM:
             schemas = {
                 "search_products": SearchProductsArgs,
                 "get_product_details": ProductDetailsArgs,
+                "list_categories": ListCategoriesArgs,
             }
             try:
                 arguments = (
@@ -178,7 +190,11 @@ def assess(case: Case, result: AgentResult, calls: list[dict], reference: list[d
     """Structured checks only. Generated-prose quality always needs a separate reviewer."""
     evidence = [item.model_dump(mode="json") for item in result.catalog_evidence]
     names = {call["name"] for call in calls}
-    selected = bool(calls) and names <= {"search_products", "get_product_details"}
+    selected = bool(calls) and names <= {
+        "search_products",
+        "get_product_details",
+        "list_categories",
+    }
     selected &= all(call["arguments"] is not None for call in calls)
     search_calls = [call["arguments"] for call in calls if call["name"] == "search_products"]
     detail_ids = {
@@ -307,6 +323,17 @@ def synthetic_transports(suite: Suite, case: Case):
             case.outcome == "partial" and request.url.path.endswith(case.product_ids[-1])
         ):
             return httpx.Response(503, text="Synthetic unavailable")
+        if request.url.path == "/api/categories":
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "id": "33333333-3333-3333-3333-333333333333",
+                        "name": "Laptop",
+                        "parentCategoryId": None,
+                    }
+                ],
+            )
         if request.url.path == "/api/products":
             items = []
             if case.outcome != "empty":

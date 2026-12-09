@@ -308,3 +308,90 @@ def test_cli_requires_explicit_real_live_manifest(arguments):
     )
     assert process.returncode == 2
     assert "Traceback" not in process.stderr
+
+
+def test_budget_assessment_accepts_list_categories_before_search(runner, suite):
+    case = suite.cases[0]
+    product_id = case.product_ids[0]
+    category_data = {
+        "categories": [
+            {
+                "category_id": "33333333-3333-3333-3333-333333333333",
+                "name": "Laptop",
+                "parent_category_id": None,
+            }
+        ],
+        "truncated": False,
+    }
+    search_data = {
+        "products": [
+            {
+                "product_id": product_id,
+                "name": "Laptop A",
+                "category": "33333333-3333-3333-3333-333333333333",
+                "category_name": "Laptop",
+                "brand_id": None,
+                "brand_name": None,
+                "price": {"amount": "14990000", "currency": "VND"},
+                "representative_variant_id": "44444444-4444-4444-4444-444444444444",
+                "availability": None,
+                "pricing": None,
+                "price_range": None,
+                "average_rating": None,
+                "review_count": None,
+                "units_sold": None,
+                "primary_image_url": None,
+                "images": [],
+                "images_truncated": False,
+                "specifications": {},
+                "specifications_truncated": False,
+                "variants": [],
+                "variants_truncated": False,
+            }
+        ],
+        "truncated": False,
+    }
+    from ai_service.agent.conversation import VERIFIED_CATALOG_NOTICE, AgentResult
+    from ai_service.agent.tools.schemas import ToolResult
+
+    evidence = (
+        ToolResult.model_validate(
+            {
+                "tool_call_id": "c0",
+                "name": "list_categories",
+                "status": "ok",
+                "source": "backend",
+                "data": category_data,
+            }
+        ),
+        ToolResult.model_validate(
+            {
+                "tool_call_id": "c1",
+                "name": "search_products",
+                "status": "ok",
+                "source": "backend",
+                "data": search_data,
+            }
+        ),
+    )
+    result = AgentResult(
+        answer=f"{VERIFIED_CATALOG_NOTICE}\n\nLaptop A: 14990000 VND.",
+        catalog_verified=True,
+        catalog_evidence=evidence,
+    )
+    calls = [
+        {"name": "list_categories", "arguments": {}},
+        {
+            "name": "search_products",
+            "arguments": {"query": "laptop", "max_price": "15000000", "currency": "VND"},
+        },
+    ]
+    reference = [
+        {"name": "list_categories", "data": category_data},
+        {"name": "search_products", "data": search_data},
+    ]
+    checks = runner.assess(case, result, calls, reference)
+    assert checks["tool_selection"] == "PASS"
+    assert checks["evidence_grounding"] == "PASS"
+    assert checks["product_ids"] == "PASS"
+    assert checks["error_handling"] == "PASS"

@@ -81,6 +81,7 @@ def test_chat_uses_application_agent(
         "session_id": normalized_id,
         "catalog_verified": False,
         "product_ids": [],
+        "recommended_product_ids": [],
     }
     assert len(agent.turns) == 1
     assert agent.turns[0] == AgentTurn.model_validate(
@@ -116,13 +117,22 @@ def test_chat_openapi_contract(client: TestClient) -> None:
     ]
     schemas = document["components"]["schemas"]
     properties = schemas["ChatResponse"]["properties"]
-    assert set(properties) == {"answer", "session_id", "catalog_verified", "product_ids"}
+    assert set(properties) == {
+        "answer",
+        "session_id",
+        "catalog_verified",
+        "product_ids",
+        "recommended_product_ids",
+    }
     assert properties["answer"]["type"] == "string"
     assert properties["session_id"]["anyOf"] == [{"type": "string"}, {"type": "null"}]
     assert properties["catalog_verified"]["type"] == "boolean"
     assert properties["product_ids"]["type"] == "array"
     assert properties["product_ids"]["items"]["type"] == "string"
     assert properties["product_ids"]["maxItems"] == 20
+    assert properties["recommended_product_ids"]["type"] == "array"
+    assert properties["recommended_product_ids"]["items"]["type"] == "string"
+    assert properties["recommended_product_ids"]["maxItems"] == 3
     assert schemas["ChatRequest"]["additionalProperties"] is False
     assert schemas["ChatRequest"]["properties"]["history"]["maxItems"] == 20
 
@@ -144,6 +154,7 @@ def test_chat_projects_only_current_backend_products(
     assert response.status_code == 200
     assert response.json()["catalog_verified"] is True
     assert response.json()["product_ids"] == ["p2", "p1"]
+    assert response.json()["recommended_product_ids"] == ["p1", "p2"]
     assert agent.evidence[1] is details
     agent.evidence = ()
     assert client.post("/api/v1/chat", json={"message": "Again"}).json()["product_ids"] == []

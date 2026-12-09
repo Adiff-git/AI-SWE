@@ -85,7 +85,8 @@ Current HTTP 200 response:
   "answer": "Generated advice with the agent's catalog-verification notice.",
   "session_id": null,
   "catalog_verified": false,
-  "product_ids": []
+  "product_ids": [],
+  "recommended_product_ids": []
 }
 ```
 
@@ -94,7 +95,9 @@ A supplied session ID is echoed only: no session is created, authenticated, load
 or stored. `answer` preserves the agent's notice. `catalog_verified` describes
 request-local lookup outcomes, not certification of all generated prose or stock.
 IDs come only from successful validated Backend product evidence, deduplicated in
-evidence order. Partial successful evidence can yield IDs with verification false.
+evidence order. `recommended_product_ids` selects up to 3 prioritized unique IDs
+from `product_ids` (preferring detail lookups and products mentioned in `answer`).
+Partial successful evidence can yield IDs with verification false.
 Empty/missing successful lookups can yield verification true with no IDs.
 
 SWE-68 adds internal read-only `search_products` and `get_product_details` tool

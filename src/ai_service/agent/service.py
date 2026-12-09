@@ -1,10 +1,69 @@
 """Map stateless chat input and request-local agent evidence to HTTP DTOs."""
 
+from collections.abc import Sequence
+
 from ai_service.agent.conversation import AgentTurn
 from ai_service.agent.exceptions import AgentReplyError
 from ai_service.agent.orchestrator import ShoppingAgent
 from ai_service.agent.schemas import ChatRequest, ChatResponse
-from ai_service.agent.tools.schemas import ProductDetailsData, ProductSearchData
+from ai_service.agent.tools.schemas import ProductDetailsData, ProductSearchData, ToolResult
+
+
+def _answer_mentions_product(answer_lower: str, product_id: str, name: str) -> bool:
+    if product_id.lower() in answer_lower:
+        return True
+    cleaned = name.strip().lower()
+    if not cleaned:
+        return False
+    if cleaned in answer_lower:
+        return True
+    if len(cleaned) >= 24 and cleaned[:24] in answer_lower:
+        return True
+    return False
+
+
+def select_recommended_product_ids(
+    answer: str, evidence: Sequence[ToolResult], *, limit: int = 3
+) -> list[str]:
+    """Select up to `limit` unique validated Backend product IDs in priority order."""
+    candidates: dict[str, tuple[bool, str, int]] = {}
+    order = 0
+    for item in evidence:
+        if item.source != "backend" or item.status != "ok":
+            continue
+        if item.name == "search_products" and isinstance(item.data, ProductSearchData):
+            products = item.data.products
+            is_detail = False
+        elif item.name == "get_product_details" and isinstance(item.data, ProductDetailsData):
+            products = [item.data.product]
+            is_detail = True
+        else:
+            continue
+        for product in products:
+            existing = candidates.get(product.product_id)
+            if existing is None:
+                candidates[product.product_id] = (is_detail, product.name, order)
+                order += 1
+            elif is_detail and not existing[0]:
+                candidates[product.product_id] = (True, product.name or existing[1], existing[2])
+
+    answer_lower = answer.lower()
+
+    def rank(item: tuple[str, tuple[bool, str, int]]) -> tuple[int, int]:
+        product_id, (is_detail, name, first_order) = item
+        mentioned = _answer_mentions_product(answer_lower, product_id, name)
+        if is_detail and mentioned:
+            tier = 0
+        elif is_detail:
+            tier = 1
+        elif mentioned:
+            tier = 2
+        else:
+            tier = 3
+        return (tier, first_order)
+
+    ordered = sorted(candidates.items(), key=rank)
+    return [product_id for product_id, _ in ordered[:limit]]
 
 
 async def chat(request: ChatRequest, agent: ShoppingAgent) -> ChatResponse:
@@ -36,4 +95,7 @@ async def chat(request: ChatRequest, agent: ShoppingAgent) -> ChatResponse:
         session_id=result.session_id,
         catalog_verified=result.catalog_verified,
         product_ids=list(product_ids),
+        recommended_product_ids=select_recommended_product_ids(
+            result.answer, result.catalog_evidence
+        ),
     )

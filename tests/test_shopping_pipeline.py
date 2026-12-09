@@ -272,6 +272,7 @@ def test_complete_shopping_consultation(pipeline: Pipeline, scenario: str) -> No
         "session_id": SESSION,
         "catalog_verified": verified,
         "product_ids": expected_ids,
+        "recommended_product_ids": expected_ids[:3],
     }
     assert PRIVATE not in response.text
     assert len(pipeline.results) == len(pipeline.turns) == 1
@@ -377,6 +378,7 @@ def test_complete_shopping_consultation(pipeline: Pipeline, scenario: str) -> No
         "session_id": SESSION,
         "catalog_verified": False,
         "product_ids": [],
+        "recommended_product_ids": [],
     }
     assert pipeline.turns[-1].history == ()
     assert pipeline.results[-1].catalog_evidence == ()
@@ -386,3 +388,73 @@ def test_complete_shopping_consultation(pipeline: Pipeline, scenario: str) -> No
         "system",
         "user",
     ]
+
+
+def test_c02_select_recommended_product_ids_prioritizes_details_and_mentions() -> None:
+    from ai_service.agent.service import select_recommended_product_ids
+    from ai_service.agent.tools.schemas import (
+        Product,
+        ProductDetailsData,
+        ProductSearchData,
+        ToolResult,
+    )
+
+    search_products = [
+        Product(product_id=f"p{i}", name=f"Laptop Model Alpha {i}") for i in range(1, 6)
+    ]
+    evidence = (
+        ToolResult(
+            tool_call_id="s1",
+            name="search_products",
+            status="ok",
+            source="backend",
+            data=ProductSearchData(products=search_products),
+        ),
+        ToolResult(
+            tool_call_id="d1",
+            name="get_product_details",
+            status="ok",
+            source="backend",
+            data=ProductDetailsData(product=search_products[3]),
+        ),
+        ToolResult(
+            tool_call_id="d2",
+            name="get_product_details",
+            status="ok",
+            source="backend",
+            data=ProductDetailsData(product=search_products[1]),
+        ),
+        ToolResult(
+            tool_call_id="f1",
+            name="search_products",
+            status="ok",
+            source="fake",
+            data=ProductSearchData(products=[Product(product_id="fake-id", name="Fake Laptop")]),
+        ),
+    )
+    # p2 is inspected and mentioned; p4 is inspected only; p5 is search-only and mentioned.
+    answer = "Bạn nên xem Laptop Model Alpha 2 và Laptop Model Alpha 5."
+    recommended = select_recommended_product_ids(answer, evidence)
+    assert recommended == ["p2", "p4", "p5"]
+    assert "fake-id" not in recommended
+
+    # Unverified / failed / missing lookups never produce recommended IDs.
+    empty = select_recommended_product_ids(
+        "p1 Fake Laptop",
+        (
+            ToolResult(
+                tool_call_id="e1",
+                name="search_products",
+                status="error",
+                source="backend",
+                error_code="timeout",
+            ),
+            ToolResult(
+                tool_call_id="m1",
+                name="get_product_details",
+                status="not_found",
+                source="backend",
+            ),
+        ),
+    )
+    assert empty == []

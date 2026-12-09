@@ -84,11 +84,12 @@ HTTP 200 on a successfully completed turn:
   "answer": "General shopping advice, including the agent's catalog-verification notice.",
   "session_id": null,
   "catalog_verified": false,
-  "product_ids": []
+  "product_ids": [],
+  "recommended_product_ids": []
 }
 ```
 
-All four fields are present. No success-status enum is needed to represent the
+All five fields are present. No success-status enum is needed to represent the
 current `AgentResult`; clarification is ordinary assistant text.
 
 | Field | Mapping and meaning |
@@ -97,6 +98,7 @@ current `AgentResult`; clarification is ordinary assistant text.
 | `session_id` | String or null copied from `AgentResult.session_id`; the validated request value is echoed. |
 | `catalog_verified` | Boolean copied from `AgentResult.catalog_verified`, using the exact semantics below. |
 | `product_ids` | Array of unique product-level ID strings projected from qualifying request-local evidence; default `[]`, at most 20 IDs under existing tool limits. |
+| `recommended_product_ids` | Ordered subset of at most 3 unique IDs from `product_ids` prioritized for UI product cards (detail lookups and answer-referenced products first; Backend rechecks publication and hydrates fields). |
 
 ### Catalog verification
 

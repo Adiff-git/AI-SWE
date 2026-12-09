@@ -32,6 +32,7 @@ class ChatResponse(BaseModel):
     session_id: str | None = None
     catalog_verified: bool = False
     product_ids: list[str] = Field(default_factory=list, max_length=20)
+    recommended_product_ids: list[str] = Field(default_factory=list, max_length=3)
 
 
 class ChatErrorResponse(BaseModel):

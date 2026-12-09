@@ -365,6 +365,7 @@ def test_tool_failure_preserves_advisory_result(
         "session_id": None,
         "catalog_verified": False,
         "product_ids": ["p1"] if partial else [],
+        "recommended_product_ids": ["p1"] if partial else [],
     }
     assert SECRET not in response.text
     outcomes = [json.loads(message.content) for message in llm.messages if message.role == "tool"]

@@ -317,6 +317,10 @@ def test_complete_shopping_consultation(pipeline: Pipeline, scenario: str) -> No
             "get_product_details",
             "list_categories",
             "get_product_reviews",
+            "find_best_voucher",
+            "propose_add_to_cart",
+            "propose_apply_voucher",
+            "propose_place_order",
         ]
     tool_messages = [message for message in final["messages"] if message["role"] == "tool"]
     assert [message["tool_call_id"] for message in tool_messages] == [

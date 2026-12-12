@@ -191,3 +191,104 @@ def test_propose_apply_voucher_rejects_ambiguous_target() -> None:
     )
     assert res.status == "error"
     assert res.error_code == "invalid_arguments"
+
+
+def test_find_best_voucher_fetches_backend_me_vouchers_with_token() -> None:
+    import httpx
+
+    from ai_service.agent.tools.shopping_actions import REQUEST_AUTHORIZATION
+
+    seen: list[tuple[str, str | None]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append((request.url.path, request.headers.get("Authorization")))
+        return httpx.Response(
+            200,
+            json={
+                "items": [
+                    {
+                        "walletEntitlementId": 1,
+                        "code": "SALE10",
+                        "discountType": "PERCENTAGE",
+                        "discountValue": 10,
+                        "minimumSubtotal": {"amount": 2000000, "currency": "VND"},
+                        "maximumDiscount": {"amount": 600000, "currency": "VND"},
+                        "enabled": True,
+                    },
+                    {
+                        "walletEntitlementId": 2,
+                        "code": "GIAM700K",
+                        "discountType": "FIXED_AMOUNT",
+                        "discountValue": 700000,
+                        "minimumSubtotal": {"amount": 4000000, "currency": "VND"},
+                        "maximumDiscount": None,
+                        "enabled": True,
+                    },
+                    {
+                        "walletEntitlementId": 3,
+                        "code": "EXPIRED50",
+                        "discountType": "PERCENTAGE",
+                        "discountValue": 50,
+                        "minimumSubtotal": {"amount": 0, "currency": "VND"},
+                        "validUntil": "2020-01-01T00:00:00Z",
+                        "enabled": True,
+                    },
+                ]
+            },
+        )
+
+    async def _run() -> None:
+        async with httpx.AsyncClient(
+            base_url="http://backend.test", transport=httpx.MockTransport(handler)
+        ) as client:
+            registry = register_shopping_action_tools(ToolRegistry(), backend_client=client)
+            tok = REQUEST_AUTHORIZATION.set("Bearer secret-token")
+            try:
+                res = await registry.execute(
+                    ToolCall(
+                        id="v1",
+                        function=ToolFunction(
+                            name="find_best_voucher",
+                            arguments=json.dumps({"cart_subtotal_vnd": 5000000}),
+                        ),
+                    )
+                )
+            finally:
+                REQUEST_AUTHORIZATION.reset(tok)
+            assert res.status == "ok"
+            assert res.data is not None
+            assert res.data.best_code == "GIAM700K"
+            assert res.data.best_wallet_entitlement_id == 2
+            assert res.data.max_discount_vnd == Decimal("700000")
+            assert seen == [("/api/me/vouchers", "Bearer secret-token")]
+
+    asyncio.run(_run())
+
+
+def test_find_best_voucher_guest_handles_401_gracefully() -> None:
+    import httpx
+
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.url.path)
+        return httpx.Response(401, json={"detail": "Authentication failed"})
+
+    async def _run() -> None:
+        async with httpx.AsyncClient(
+            base_url="http://backend.test", transport=httpx.MockTransport(handler)
+        ) as client:
+            registry = register_shopping_action_tools(ToolRegistry(), backend_client=client)
+            res = await registry.execute(
+                ToolCall(
+                    id="v2",
+                    function=ToolFunction(
+                        name="find_best_voucher",
+                        arguments=json.dumps({"cart_subtotal_vnd": 5000000}),
+                    ),
+                )
+            )
+            assert res.status == "not_available"
+            assert seen == ["/api/vouchers"]
+
+    asyncio.run(_run())

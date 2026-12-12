@@ -285,7 +285,7 @@ class FindBestVoucherArgs(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
 
     cart_subtotal_vnd: Money = Field(ge=0, le=Decimal("1e15"), allow_inf_nan=False)
-    vouchers: list[VoucherCandidate] = Field(min_length=1, max_length=20)
+    vouchers: list[VoucherCandidate] | None = Field(default=None, max_length=20)
 
 
 class VoucherEvaluationItem(BaseModel):
@@ -334,10 +334,12 @@ class ProposeApplyVoucherArgs(BaseModel):
 class ProposePlaceOrderArgs(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
 
-    address_id: int = Field(gt=0)
-    payment_method_id: int = Field(gt=0)
+    address_id: int | None = Field(default=None, gt=0)
+    payment_method_id: int | None = Field(default=None, gt=0)
     note: ShortText | None = None
-    estimated_total_vnd: Money = Field(ge=0, le=Decimal("1e15"), allow_inf_nan=False)
+    estimated_total_vnd: Money | None = Field(
+        default=None, ge=0, le=Decimal("1e15"), allow_inf_nan=False
+    )
 
 
 class PendingActionData(BaseModel):

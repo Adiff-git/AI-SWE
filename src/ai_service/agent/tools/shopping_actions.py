@@ -2,8 +2,14 @@
 
 from __future__ import annotations
 
+from contextvars import ContextVar
+from datetime import UTC, datetime
 from decimal import ROUND_FLOOR, Decimal
+from typing import Any
 
+import httpx
+
+from ai_service.agent.tools.provider import ProductProviderUnavailable
 from ai_service.agent.tools.registry import Tool, ToolRegistry
 from ai_service.agent.tools.schemas import (
     BestVoucherData,
@@ -15,6 +21,136 @@ from ai_service.agent.tools.schemas import (
     VoucherCandidate,
     VoucherEvaluationItem,
 )
+from ai_service.integrations.backend_client import BackendResponseTooLarge, read_backend_response
+
+REQUEST_AUTHORIZATION: ContextVar[str | None] = ContextVar("request_authorization", default=None)
+
+
+def _money_amount(raw: Any, *, default: Decimal | None = Decimal(0)) -> Decimal | None:
+    if raw is None:
+        return default
+    if isinstance(raw, dict):
+        raw = raw.get("amount")
+        if raw is None:
+            return default
+    if isinstance(raw, bool):
+        return default
+    try:
+        return Decimal(str(raw))
+    except Exception:
+        return default
+
+
+def _parse_iso_dt(value: Any) -> datetime | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=UTC)
+        return parsed
+    except ValueError:
+        return None
+
+
+def _to_voucher_candidate(item: dict[str, Any], now: datetime) -> VoucherCandidate | None:
+    code = item.get("code")
+    if not isinstance(code, str) or not code.strip():
+        return None
+    raw_type = str(item.get("discountType") or item.get("discount_type") or "").upper()
+    discount_type = "FIXED" if raw_type in ("FIXED", "FIXED_AMOUNT") else "PERCENTAGE"
+    discount_value = _money_amount(
+        item.get("discountValue") or item.get("discount_value"), default=None
+    )
+    if discount_value is None or discount_value <= 0:
+        return None
+    min_order = _money_amount(
+        item.get("minimumSubtotal") if "minimumSubtotal" in item else item.get("min_order_vnd"),
+        default=Decimal(0),
+    )
+    max_discount = _money_amount(
+        item.get("maximumDiscount") if "maximumDiscount" in item else item.get("max_discount_vnd"),
+        default=None,
+    )
+    if max_discount is not None and max_discount <= 0:
+        max_discount = None
+    valid_from = _parse_iso_dt(item.get("validFrom") or item.get("valid_from"))
+    valid_until = _parse_iso_dt(item.get("validUntil") or item.get("valid_until"))
+    expired = bool(item.get("expired", False))
+    if valid_until is not None and now > valid_until:
+        expired = True
+    active = bool(item.get("enabled", item.get("active", True)))
+    if valid_from is not None and now < valid_from:
+        active = False
+    state = item.get("state")
+    if isinstance(state, str) and state.upper() == "CONSUMED":
+        active = False
+    raw_entitlement = item.get("walletEntitlementId") or item.get("wallet_entitlement_id")
+    entitlement_id = (
+        raw_entitlement
+        if isinstance(raw_entitlement, int)
+        and not isinstance(raw_entitlement, bool)
+        and raw_entitlement > 0
+        else None
+    )
+    return VoucherCandidate(
+        code=code.strip(),
+        wallet_entitlement_id=entitlement_id,
+        discount_type=discount_type,
+        discount_value=discount_value,
+        min_order_vnd=min_order if min_order is not None and min_order >= 0 else Decimal(0),
+        max_discount_vnd=max_discount,
+        active=active,
+        expired=expired,
+    )
+
+
+async def _fetch_backend_vouchers(
+    backend_client: httpx.AsyncClient, auth_header: str | None
+) -> list[VoucherCandidate]:
+    path = "/api/me/vouchers" if auth_header else "/api/vouchers"
+    headers = {"Accept": "application/json"}
+    if auth_header:
+        headers["Authorization"] = auth_header
+    try:
+        async with backend_client.stream("GET", path, headers=headers) as response:
+            if response.status_code in (401, 403):
+                raise ProductProviderUnavailable(
+                    "Cần đăng nhập tài khoản khách hàng để kiểm tra danh sách voucher."
+                )
+            if not response.is_success:
+                raise ProductProviderUnavailable("Không thể tải danh sách voucher từ Backend.")
+            raw_body = await read_backend_response(response)
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code in (401, 403):
+            raise ProductProviderUnavailable(
+                "Cần đăng nhập tài khoản khách hàng để kiểm tra danh sách voucher."
+            ) from None
+        raise ProductProviderUnavailable("Không thể tải danh sách voucher từ Backend.") from None
+    except (httpx.HTTPError, BackendResponseTooLarge):
+        raise ProductProviderUnavailable("Không thể tải danh sách voucher từ Backend.") from None
+
+    import json
+
+    try:
+        payload = json.loads(raw_body.decode("utf-8"))
+    except Exception:
+        raise ProductProviderUnavailable("Dữ liệu voucher từ Backend không hợp lệ.") from None
+
+    raw_items = payload.get("items", []) if isinstance(payload, dict) else payload
+    if not isinstance(raw_items, list):
+        return []
+    now = datetime.now(UTC)
+    candidates: list[VoucherCandidate] = []
+    for raw_item in raw_items:
+        if not isinstance(raw_item, dict):
+            continue
+        candidate = _to_voucher_candidate(raw_item, now)
+        if candidate is not None:
+            candidates.append(candidate)
+        if len(candidates) >= 20:
+            break
+    return candidates
 
 
 def _compute_discount(
@@ -44,7 +180,7 @@ def evaluate_vouchers(arguments: FindBestVoucherArgs) -> BestVoucherData:
     """Evaluate voucher candidates and return the highest-discount eligible voucher."""
     evaluations: list[VoucherEvaluationItem] = []
     best: VoucherEvaluationItem | None = None
-    for voucher in arguments.vouchers:
+    for voucher in arguments.vouchers or []:
         eligible, discount, reason = _compute_discount(arguments.cart_subtotal_vnd, voucher)
         item = VoucherEvaluationItem(
             code=voucher.code,
@@ -65,11 +201,22 @@ def evaluate_vouchers(arguments: FindBestVoucherArgs) -> BestVoucherData:
     )
 
 
-def register_shopping_action_tools(registry: ToolRegistry) -> ToolRegistry:
+def register_shopping_action_tools(
+    registry: ToolRegistry, *, backend_client: httpx.AsyncClient | None = None
+) -> ToolRegistry:
     """Register voucher evaluation and confirmation-gated shopping action proposals."""
 
     async def find_best_voucher(arguments: FindBestVoucherArgs) -> BestVoucherData:
-        return evaluate_vouchers(arguments)
+        if arguments.vouchers:
+            return evaluate_vouchers(arguments)
+        if backend_client is None:
+            return BestVoucherData()
+        fetched = await _fetch_backend_vouchers(backend_client, REQUEST_AUTHORIZATION.get())
+        if not fetched:
+            return BestVoucherData()
+        return evaluate_vouchers(
+            FindBestVoucherArgs(cart_subtotal_vnd=arguments.cart_subtotal_vnd, vouchers=fetched)
+        )
 
     async def propose_add_to_cart(arguments: ProposeAddToCartArgs) -> PendingActionData:
         return PendingActionData(
@@ -97,12 +244,15 @@ def register_shopping_action_tools(registry: ToolRegistry) -> ToolRegistry:
         )
 
     async def propose_place_order(arguments: ProposePlaceOrderArgs) -> PendingActionData:
+        summary = (
+            f"Xác nhận đặt hàng (tổng dự kiến {arguments.estimated_total_vnd} VND) "
+            "và chuyển sang thanh toán"
+            if arguments.estimated_total_vnd is not None
+            else "Xác nhận đặt hàng và chuyển sang trang thanh toán"
+        )
         return PendingActionData(
             action_type="PLACE_ORDER",
-            summary=(
-                f"Xác nhận đặt hàng (tổng dự kiến {arguments.estimated_total_vnd} VND) "
-                "và chuyển sang thanh toán"
-            ),
+            summary=summary,
             payload={
                 "addressId": arguments.address_id,
                 "paymentMethodId": arguments.payment_method_id,
@@ -114,8 +264,8 @@ def register_shopping_action_tools(registry: ToolRegistry) -> ToolRegistry:
         Tool(
             name="find_best_voucher",
             description=(
-                "Tính toán và so sánh danh sách voucher để tìm mã giảm nhiều nhất "
-                "theo tổng đơn hàng."
+                "Tải voucher hiện có của khách hàng từ Backend (nếu không truyền danh sách) "
+                "và tính toán mã giảm nhiều nhất theo tổng đơn hàng; không tự áp dụng."
             ),
             arguments=FindBestVoucherArgs,
             handler=find_best_voucher,

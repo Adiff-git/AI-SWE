@@ -11,6 +11,7 @@ from fastapi.responses import JSONResponse
 
 from ai_service.agent.orchestrator import ShoppingAgent
 from ai_service.agent.tools import BackendProductProvider, create_product_tools
+from ai_service.agent.tools.shopping_actions import register_shopping_action_tools
 from ai_service.api.v1.router import router
 from ai_service.core.config import get_settings
 from ai_service.core.logging import configure_logging
@@ -33,9 +34,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     ):
         app.state.backend_client = backend_client
         app.state.llm_client = llm_client
-        app.state.shopping_agent = ShoppingAgent(
-            llm_client, tools=create_product_tools(BackendProductProvider(backend_client))
-        )
+        tools = create_product_tools(BackendProductProvider(backend_client))
+        register_shopping_action_tools(tools, backend_client=backend_client)
+        app.state.shopping_agent = ShoppingAgent(llm_client, tools=tools)
         logger.info("Starting %s (environment=%s)", settings.app_name, settings.app_env)
         yield
     logger.info("Stopped %s", settings.app_name)
@@ -70,7 +71,7 @@ async def bound_inference_body(request, call_next):
 
 @app.exception_handler(RequestValidationError)
 async def safe_validation_error(request, exc):
-    if request.url.path == "/api/v1/chat":
+    if request.url.path in ("/api/v1/chat", "/api/v1/assistant/chat"):
         # Preserve useful schema metadata without reflecting input, exception
         # context, parser messages, or caller-controlled unknown field names.
         allowed_locations = {"body", "message", "session_id", "history", "role", "content"}

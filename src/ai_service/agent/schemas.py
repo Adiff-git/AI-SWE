@@ -1,6 +1,6 @@
 """Stateless chat HTTP contracts; session IDs are echoed, not persisted."""
 
-from typing import Annotated, Self
+from typing import Annotated, Any, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
@@ -27,12 +27,22 @@ class ChatRequest(BaseModel):
         return self
 
 
+class PendingAction(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+
+    action_type: Literal["ADD_TO_CART", "APPLY_VOUCHER", "PLACE_ORDER"]
+    requires_confirmation: Literal[True] = True
+    summary: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=300)]
+    payload: dict[str, Any]
+
+
 class ChatResponse(BaseModel):
     answer: str
     session_id: str | None = None
     catalog_verified: bool = False
     product_ids: list[str] = Field(default_factory=list, max_length=20)
     recommended_product_ids: list[str] = Field(default_factory=list, max_length=3)
+    pending_actions: list[PendingAction] = Field(default_factory=list, max_length=3)
 
 
 class ChatErrorResponse(BaseModel):

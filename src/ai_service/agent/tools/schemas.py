@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from decimal import Decimal
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import (
     BaseModel,
@@ -266,7 +266,97 @@ class ProductReviewsData(BaseModel):
     reviews_truncated: bool = False
 
 
-type ToolData = ProductSearchData | ProductDetailsData | CategoryListData | ProductReviewsData
+class VoucherCandidate(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+    code: ShortText
+    wallet_entitlement_id: int | None = Field(default=None, gt=0)
+    discount_type: Literal["FIXED", "PERCENTAGE"]
+    discount_value: Money = Field(gt=0, le=Decimal("1e15"), allow_inf_nan=False)
+    min_order_vnd: Money = Field(default=Decimal(0), ge=0, le=Decimal("1e15"), allow_inf_nan=False)
+    max_discount_vnd: Money | None = Field(
+        default=None, gt=0, le=Decimal("1e15"), allow_inf_nan=False
+    )
+    active: bool = True
+    expired: bool = False
+
+
+class FindBestVoucherArgs(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+    cart_subtotal_vnd: Money = Field(ge=0, le=Decimal("1e15"), allow_inf_nan=False)
+    vouchers: list[VoucherCandidate] = Field(min_length=1, max_length=20)
+
+
+class VoucherEvaluationItem(BaseModel):
+    model_config = ConfigDict(strict=True, extra="ignore", frozen=True)
+
+    code: ShortText
+    wallet_entitlement_id: int | None = None
+    eligible: bool
+    discount_vnd: Money = Field(ge=0, allow_inf_nan=False)
+    reason: ShortText | None = None
+
+
+class BestVoucherData(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+    best_code: ShortText | None = None
+    best_wallet_entitlement_id: int | None = None
+    max_discount_vnd: Money = Field(ge=0, allow_inf_nan=False)
+    evaluations: list[VoucherEvaluationItem] = Field(default_factory=list, max_length=20)
+
+
+class ProposeAddToCartArgs(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+    product_variant_id: Identifier
+    quantity: int = Field(ge=1, le=999)
+    product_name: ShortText
+
+
+class ProposeApplyVoucherArgs(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+    code: ShortText | None = None
+    wallet_entitlement_id: int | None = Field(default=None, gt=0)
+    estimated_discount_vnd: Money = Field(
+        default=Decimal(0), ge=0, le=Decimal("1e15"), allow_inf_nan=False
+    )
+
+    @model_validator(mode="after")
+    def require_exactly_one_target(self) -> ProposeApplyVoucherArgs:
+        if (self.code is None) == (self.wallet_entitlement_id is None):
+            raise ValueError("Specify exactly one of code or wallet_entitlement_id")
+        return self
+
+
+class ProposePlaceOrderArgs(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+    address_id: int = Field(gt=0)
+    payment_method_id: int = Field(gt=0)
+    note: ShortText | None = None
+    estimated_total_vnd: Money = Field(ge=0, le=Decimal("1e15"), allow_inf_nan=False)
+
+
+class PendingActionData(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+    action_type: Literal["ADD_TO_CART", "APPLY_VOUCHER", "PLACE_ORDER"]
+    requires_confirmation: Literal[True] = True
+    summary: ShortText
+    payload: dict[str, Any]
+
+
+type ToolData = (
+    ProductSearchData
+    | ProductDetailsData
+    | CategoryListData
+    | ProductReviewsData
+    | BestVoucherData
+    | PendingActionData
+)
 
 
 class ToolResult(BaseModel):

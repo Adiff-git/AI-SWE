@@ -608,7 +608,9 @@ def test_consultation_flow_searches_catalog_and_previews_voucher_prices_in_two_r
                     "áp mã **LAPTOP2M** giảm 2,000,000 VND còn **14,500,000 VND** "
                     "(vừa ngân sách).\n"
                     "- **Acer Swift 3 Office Laptop**: giá gốc 13,500,000 VND, "
-                    "áp mã **TECH500K** giảm 500,000 VND còn **13,000,000 VND**."
+                    "áp mã **TECH500K** giảm 500,000 VND còn **13,000,000 VND**.\n"
+                    "Gợi ý chọn nhanh: [Ưu tiên RAM 16GB] | [Mỏng nhẹ pin lâu] | "
+                    "[Thêm mẫu ASUS vào giỏ]"
                 ),
             ),
             finish_reason="stop",
@@ -640,5 +642,10 @@ def test_consultation_flow_searches_catalog_and_previews_voucher_prices_in_two_r
             assert set(response.recommended_product_ids) == {prod_1, prod_2}
             assert "14,500,000 VND" in response.answer
             assert response.pending_actions == []
+            assert response.quick_replies == [
+                "Ưu tiên RAM 16GB",
+                "Mỏng nhẹ pin lâu",
+                "Thêm mẫu ASUS vào giỏ",
+            ]
 
     asyncio.run(_run())

@@ -2,7 +2,7 @@
 
 from typing import Final
 
-SYSTEM_PROMPT_VERSION: Final[str] = "1.3.0"
+SYSTEM_PROMPT_VERSION: Final[str] = "1.3.1"
 
 _BASE_SYSTEM_PROMPT: Final[str] = """
 Bạn là trợ lý mua sắm điện tử của Chạm Tech.
@@ -75,13 +75,20 @@ _WITH_TOOLS: Final[str] = (
     "Khi người dùng hỏi tìm voucher giảm nhiều nhất, gọi find_best_voucher với tổng đơn hàng "
     "(không cần tự bịa danh sách voucher, tool sẽ tự lấy từ Backend) và chỉ tư vấn, "
     "không tự áp dụng. "
-    "Khi người dùng nêu mục đích sử dụng kèm ngân sách hoặc muốn biết từng sản phẩm áp voucher "
-    "còn bao nhiêu: bước 1 gọi search_products tìm ứng viên phù hợp (có thể đặt max_price cao "
-    "hơn ngân sách 15–20% để xét cả mẫu giảm về đúng tầm giá sau voucher); bước 2 nếu có tool "
+    "Khi người dùng đã nêu loại sản phẩm (ví dụ laptop, tai nghe, sạc, chuột) hoặc mục đích "
+    "kèm ngân sách, PHẢI gọi ngay search_products ở lượt đầu tiên để tìm ứng viên thật từ "
+    "catalog trước khi trả lời (có thể đặt max_price cao hơn ngân sách 15–20% để xét cả mẫu "
+    "giảm về đúng tầm giá sau voucher), tuyệt đối không trả lời chay chỉ để hỏi lại cấu hình "
+    "và không bao giờ hỏi khách đã có mã voucher chưa vì hệ thống tự lấy voucher hiện có của "
+    "khách từ Backend. Ngay sau khi có kết quả search_products, nếu có tool "
     "preview_prices_with_vouchers thì gọi một lần cho các ứng viên tốt nhất (dùng đúng "
-    "product_id, product_name, unit_price_vnd từ catalog và budget_vnd nếu có), sau đó tư vấn "
-    "lý do phù hợp nhu cầu kèm giá niêm yết, mã voucher tốt nhất, số tiền giảm và giá sau "
+    "product_id, product_name, unit_price_vnd từ catalog và budget_vnd nếu có), rồi tư vấn lý "
+    "do phù hợp kèm giá niêm yết, tên mã best_voucher_code cụ thể, số tiền giảm và giá sau "
     "voucher (nếu chưa đăng nhập hoặc không có voucher đủ điều kiện thì báo rõ giá niêm yết). "
+    "Mỗi khi câu trả lời có câu hỏi gợi mở, hỏi thêm ưu tiên của khách hoặc gợi ý bước tiếp "
+    "theo, BẮT BUỘC kết thúc câu trả lời bằng đúng một dòng cuối cùng theo mẫu: "
+    "Gợi ý chọn nhanh: [Lựa chọn 1] | [Lựa chọn 2] | [Lựa chọn 3] (2–4 lựa chọn cụ thể dưới "
+    "45 ký tự để giao diện hiển thị nút bấm cho khách chọn nhanh thay vì gõ chữ). "
     "Khi người dùng yêu cầu thêm sản phẩm vào giỏ hàng, luôn gọi search_products "
     "(hoặc get_product_details) để lấy đúng representative_variant_id hoặc variant_id thật "
     "từ Backend rồi gọi propose_add_to_cart. "

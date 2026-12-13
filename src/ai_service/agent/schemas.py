@@ -43,6 +43,7 @@ class ChatResponse(BaseModel):
     product_ids: list[str] = Field(default_factory=list, max_length=20)
     recommended_product_ids: list[str] = Field(default_factory=list, max_length=3)
     pending_actions: list[PendingAction] = Field(default_factory=list, max_length=3)
+    quick_replies: list[str] = Field(default_factory=list, max_length=4)
 
 
 class ChatErrorResponse(BaseModel):

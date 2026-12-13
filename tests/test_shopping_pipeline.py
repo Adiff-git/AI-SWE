@@ -274,6 +274,7 @@ def test_complete_shopping_consultation(pipeline: Pipeline, scenario: str) -> No
         "product_ids": expected_ids,
         "recommended_product_ids": expected_ids[:3],
         "pending_actions": [],
+        "quick_replies": [],
     }
     assert PRIVATE not in response.text
     assert len(pipeline.results) == len(pipeline.turns) == 1
@@ -387,6 +388,7 @@ def test_complete_shopping_consultation(pipeline: Pipeline, scenario: str) -> No
         "product_ids": [],
         "recommended_product_ids": [],
         "pending_actions": [],
+        "quick_replies": [],
     }
     assert pipeline.turns[-1].history == ()
     assert pipeline.results[-1].catalog_evidence == ()

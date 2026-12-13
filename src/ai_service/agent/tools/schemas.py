@@ -346,6 +346,52 @@ class VoucherPricePreviewData(BaseModel):
     items: list[ProductVoucherPriceItem] = Field(default_factory=list, max_length=5)
 
 
+class GetMyCartArgs(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+    include_best_voucher: bool = True
+
+
+class CartItemSnapshot(BaseModel):
+    model_config = ConfigDict(strict=True, extra="ignore", frozen=True)
+
+    cart_item_id: int = Field(ge=1)
+    product_id: Identifier
+    variant_id: Identifier
+    product_name: ShortText
+    sku: ShortText | None = None
+    options: dict[Identifier, ShortText] = Field(default_factory=dict, max_length=5)
+    quantity: int = Field(ge=1, le=999)
+    selected: bool = True
+    purchasable: bool = True
+    unit_price_vnd: Money | None = Field(default=None, ge=0, allow_inf_nan=False)
+    subtotal_vnd: Money | None = Field(default=None, ge=0, allow_inf_nan=False)
+    availability_status: ShortText | None = None
+    availability_reason: ShortText | None = None
+
+
+class CartSnapshotData(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+    items: list[CartItemSnapshot] = Field(default_factory=list, max_length=10)
+    items_truncated: bool = False
+    total_item_count: int = Field(default=0, ge=0)
+    selected_item_count: int = Field(default=0, ge=0)
+    selected_total_quantity: int = Field(default=0, ge=0)
+    selected_subtotal_vnd: Money = Field(default=Decimal(0), ge=0, allow_inf_nan=False)
+    applied_voucher_code: ShortText | None = None
+    applied_wallet_entitlement_id: int | None = None
+    voucher_discount_vnd: Money = Field(default=Decimal(0), ge=0, allow_inf_nan=False)
+    final_total_vnd: Money = Field(default=Decimal(0), ge=0, allow_inf_nan=False)
+    voucher_cleared_reason: ShortText | None = None
+    recommended_voucher_code: ShortText | None = None
+    recommended_wallet_entitlement_id: int | None = None
+    recommended_discount_vnd: Money = Field(default=Decimal(0), ge=0, allow_inf_nan=False)
+    estimated_total_after_best_voucher_vnd: Money = Field(
+        default=Decimal(0), ge=0, allow_inf_nan=False
+    )
+
+
 class ProposeAddToCartArgs(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
 
@@ -397,6 +443,7 @@ type ToolData = (
     | ProductReviewsData
     | BestVoucherData
     | VoucherPricePreviewData
+    | CartSnapshotData
     | PendingActionData
 )
 

@@ -649,3 +649,293 @@ def test_consultation_flow_searches_catalog_and_previews_voucher_prices_in_two_r
             ]
 
     asyncio.run(_run())
+
+
+def test_get_my_cart_reads_items_recommends_better_voucher_and_resolves_entitlement_id() -> None:
+    import httpx
+
+    from ai_service.agent.tools.shopping_actions import REQUEST_AUTHORIZATION
+
+    seen_paths: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_paths.append(request.url.path)
+        assert request.headers.get("Authorization") == "Bearer cart-jwt"
+        if request.url.path == "/api/me/cart":
+            return httpx.Response(
+                200,
+                json={
+                    "items": [
+                        {
+                            "id": 401,
+                            "productId": "11111111-1111-4111-8111-111111111111",
+                            "variantId": "22222222-2222-4222-8222-222222222222",
+                            "productName": "Acer Nitro 5\x00 " + ("Gaming " * 40),
+                            "sku": "NITRO5-BLK",
+                            "options": {"color": "Black", "ram": "16GB"},
+                            "primaryImageUrl": None,
+                            "unitPrice": {"amount": 10000000, "currency": "VND"},
+                            "quantity": 1,
+                            "selected": True,
+                            "purchasable": True,
+                            "availabilityReason": None,
+                            "subtotal": {"amount": 10000000, "currency": "VND"},
+                            "availability": {"availableQuantity": 8, "status": "IN_STOCK"},
+                        }
+                    ],
+                    "totalItemCount": 1,
+                    "selectedItemCount": 1,
+                    "selectedTotalQuantity": 1,
+                    "selectedSubtotal": {"amount": 10000000, "currency": "VND"},
+                    "finalTotal": {"amount": 9900000, "currency": "VND"},
+                    "voucherDiscount": {"amount": 100000, "currency": "VND"},
+                    "voucher": {
+                        "walletEntitlementId": 11,
+                        "voucherId": 1,
+                        "code": "SMALL100K",
+                        "title": "100k off",
+                        "discountType": "FIXED_AMOUNT",
+                        "discountValue": 100000,
+                        "maximumDiscount": None,
+                        "calculationBase": {"amount": 10000000, "currency": "VND"},
+                        "appliedDiscount": {"amount": 100000, "currency": "VND"},
+                    },
+                    "voucherSelectionClearedReason": None,
+                },
+            )
+        if request.url.path == "/api/me/vouchers":
+            return httpx.Response(
+                200,
+                json={
+                    "items": [
+                        {
+                            "walletEntitlementId": 11,
+                            "code": "SMALL100K",
+                            "discountType": "FIXED_AMOUNT",
+                            "discountValue": 100000,
+                            "minimumSubtotal": {"amount": 500000, "currency": "VND"},
+                            "enabled": True,
+                        },
+                        {
+                            "walletEntitlementId": 77,
+                            "code": "BIGSAVE1M",
+                            "discountType": "FIXED_AMOUNT",
+                            "discountValue": 1000000,
+                            "minimumSubtotal": {"amount": 8000000, "currency": "VND"},
+                            "enabled": True,
+                        },
+                    ]
+                },
+            )
+        return httpx.Response(404)
+
+    llm = ScriptedActionLLM(
+        ToolLLMResponse(
+            message=ToolAssistantMessage(
+                role="assistant",
+                tool_calls=[
+                    ToolCall(
+                        id="cart-1",
+                        function=ToolFunction(name="get_my_cart", arguments="{}"),
+                    )
+                ],
+            ),
+            finish_reason="tool_calls",
+            model="mock",
+        ),
+        ToolLLMResponse(
+            message=ToolAssistantMessage(
+                role="assistant",
+                tool_calls=[
+                    ToolCall(
+                        id="apply-1",
+                        function=ToolFunction(
+                            name="propose_apply_voucher",
+                            arguments=json.dumps(
+                                {"code": "BIGSAVE1M", "estimated_discount_vnd": "1000000"}
+                            ),
+                        ),
+                    ),
+                    ToolCall(
+                        id="order-1",
+                        function=ToolFunction(
+                            name="propose_place_order",
+                            arguments=json.dumps({"estimated_total_vnd": "9000000"}),
+                        ),
+                    ),
+                ],
+            ),
+            finish_reason="tool_calls",
+            model="mock",
+        ),
+        ToolLLMResponse(
+            message=ToolAssistantMessage(
+                role="assistant",
+                content=(
+                    "Giỏ hàng đang có 1x Acer Nitro 5 (10,000,000 VND), hiện áp mã SMALL100K. "
+                    "Bạn có mã BIGSAVE1M giảm 1,000,000 VND tốt hơn (còn 9,000,000 VND). "
+                    "Vui lòng xác nhận bên dưới."
+                ),
+            ),
+            finish_reason="stop",
+            model="mock",
+        ),
+    )
+
+    async def _run() -> None:
+        async with httpx.AsyncClient(
+            base_url="http://backend.test", transport=httpx.MockTransport(handler)
+        ) as client:
+            registry = register_shopping_action_tools(ToolRegistry(), backend_client=client)
+            tok = REQUEST_AUTHORIZATION.set("Bearer cart-jwt")
+            try:
+                direct = await registry.execute(
+                    ToolCall(
+                        id="direct-cart",
+                        function=ToolFunction(name="get_my_cart", arguments="{}"),
+                    )
+                )
+                assert direct.status == "ok"
+                assert direct.data is not None
+                assert len(direct.data.items) == 1
+                assert len(direct.data.items[0].product_name) <= 200
+                assert "\x00" not in direct.data.items[0].product_name
+                assert direct.data.applied_voucher_code == "SMALL100K"
+                assert direct.data.recommended_voucher_code == "BIGSAVE1M"
+                assert direct.data.recommended_wallet_entitlement_id == 77
+                assert direct.data.recommended_discount_vnd == Decimal("1000000")
+                assert direct.data.estimated_total_after_best_voucher_vnd == Decimal("9000000")
+
+                res = await chat(
+                    ChatRequest(
+                        message="Xem giỏ hàng của tôi, đổi sang voucher giảm nhiều nhất và đặt hàng"
+                    ),
+                    ShoppingAgent(llm, tools=registry),
+                )
+                assert res.catalog_verified is True
+                assert len(res.pending_actions) == 2
+                assert res.pending_actions[0].action_type == "APPLY_VOUCHER"
+                assert res.pending_actions[0].payload == {"walletEntitlementId": 77}
+                assert res.pending_actions[1].action_type == "PLACE_ORDER"
+            finally:
+                REQUEST_AUTHORIZATION.reset(tok)
+        assert "/api/me/cart" in seen_paths
+
+    asyncio.run(_run())
+
+
+def test_get_my_cart_truncates_large_carts_and_handles_auth_arg_and_backend_errors() -> None:
+    import httpx
+
+    from ai_service.agent.tools.shopping_actions import REQUEST_AUTHORIZATION
+
+    mode = {"status": 200}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if mode["status"] == 401:
+            return httpx.Response(401, json={"detail": "Unauthorized"})
+        if mode["status"] == 500:
+            return httpx.Response(500, json={"detail": "Internal error"})
+        if mode["status"] == 202:
+            return httpx.Response(200, content=b"not-json")
+        many_items = [
+            {
+                "id": idx + 1,
+                "productId": f"11111111-1111-4111-8111-{idx:012d}",
+                "variantId": f"22222222-2222-4222-8222-{idx:012d}",
+                "productName": f"Item {idx}",
+                "sku": f"SKU-{idx}",
+                "options": {},
+                "unitPrice": {"amount": 100000, "currency": "VND"},
+                "quantity": 1,
+                "selected": True,
+                "purchasable": True,
+                "availabilityReason": None,
+                "subtotal": {"amount": 100000, "currency": "VND"},
+                "availability": {"availableQuantity": 5, "status": "IN_STOCK"},
+            }
+            for idx in range(12)
+        ]
+        return httpx.Response(
+            200,
+            json={
+                "items": many_items,
+                "totalItemCount": 12,
+                "selectedItemCount": 12,
+                "selectedTotalQuantity": 12,
+                "selectedSubtotal": {"amount": 1200000, "currency": "VND"},
+                "finalTotal": {"amount": 1200000, "currency": "VND"},
+                "voucherDiscount": {"amount": 0, "currency": "VND"},
+                "voucher": None,
+                "voucherSelectionClearedReason": None,
+            },
+        )
+
+    async def _run() -> None:
+        async with httpx.AsyncClient(
+            base_url="http://backend.test", transport=httpx.MockTransport(handler)
+        ) as client:
+            registry = register_shopping_action_tools(ToolRegistry(), backend_client=client)
+
+            # 1. Guest (no token) -> not_available
+            guest_res = await registry.execute(
+                ToolCall(id="g1", function=ToolFunction(name="get_my_cart", arguments="{}"))
+            )
+            assert guest_res.status == "not_available"
+
+            tok = REQUEST_AUTHORIZATION.set("Bearer token")
+            try:
+                # 2. Rejects spoofed user_id extra argument
+                bad_arg = await registry.execute(
+                    ToolCall(
+                        id="g2",
+                        function=ToolFunction(
+                            name="get_my_cart", arguments=json.dumps({"user_id": "999"})
+                        ),
+                    )
+                )
+                assert bad_arg.status == "error"
+                assert bad_arg.error_code == "invalid_arguments"
+
+                # 3. Truncates >10 cart items safely within 8 KiB budget
+                trunc_res = await registry.execute(
+                    ToolCall(
+                        id="g3",
+                        function=ToolFunction(
+                            name="get_my_cart",
+                            arguments=json.dumps({"include_best_voucher": False}),
+                        ),
+                    )
+                )
+                assert trunc_res.status == "ok"
+                assert trunc_res.data is not None
+                assert len(trunc_res.data.items) == 10
+                assert trunc_res.data.items_truncated is True
+                assert trunc_res.data.total_item_count == 12
+
+                # 4. Backend 401 -> not_available
+                mode["status"] = 401
+                unauth_res = await registry.execute(
+                    ToolCall(id="g4", function=ToolFunction(name="get_my_cart", arguments="{}"))
+                )
+                assert unauth_res.status == "not_available"
+
+                # 5. Backend 500 -> backend_unavailable
+                mode["status"] = 500
+                err_res = await registry.execute(
+                    ToolCall(id="g5", function=ToolFunction(name="get_my_cart", arguments="{}"))
+                )
+                assert err_res.status == "error"
+                assert err_res.error_code == "backend_unavailable"
+
+                # 6. Invalid Backend JSON -> invalid_result
+                mode["status"] = 202
+                bad_json_res = await registry.execute(
+                    ToolCall(id="g6", function=ToolFunction(name="get_my_cart", arguments="{}"))
+                )
+                assert bad_json_res.status == "error"
+                assert bad_json_res.error_code == "invalid_result"
+            finally:
+                REQUEST_AUTHORIZATION.reset(tok)
+
+    asyncio.run(_run())

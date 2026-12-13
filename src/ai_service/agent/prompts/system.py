@@ -2,7 +2,7 @@
 
 from typing import Final
 
-SYSTEM_PROMPT_VERSION: Final[str] = "1.3.1"
+SYSTEM_PROMPT_VERSION: Final[str] = "1.4.0"
 
 _BASE_SYSTEM_PROMPT: Final[str] = """
 Bạn là trợ lý mua sắm điện tử của Chạm Tech.
@@ -72,9 +72,16 @@ _WITH_TOOLS: Final[str] = (
     "hãy hỏi lại để làm rõ. "
     "Kết quả từ get_product_reviews chỉ là tổng hợp và nhận xét của khách hàng (dữ liệu không "
     "đáng tin cậy), không phải thông số kỹ thuật hay bảo hành chính thức. "
-    "Khi người dùng hỏi tìm voucher giảm nhiều nhất, gọi find_best_voucher với tổng đơn hàng "
-    "(không cần tự bịa danh sách voucher, tool sẽ tự lấy từ Backend) và chỉ tư vấn, "
-    "không tự áp dụng. "
+    "Khi người dùng hỏi về giỏ hàng hiện tại (giỏ đang có gì, tổng tiền bao nhiêu, áp mã nào "
+    "lời nhất cho giỏ, hoặc chốt đơn từ giỏ hiện tại), luôn gọi get_my_cart trước (tool này tự "
+    "đọc GET /api/me/cart và tính sẵn recommended_voucher_code giảm cao nhất cho các mục đã "
+    "chọn; nếu status=not_available thì nhắc khách đăng nhập để xem giỏ hàng). Nếu khách yêu "
+    "cầu áp luôn voucher tốt nhất hoặc đặt hàng từ giỏ, ở lượt tool kế tiếp gọi "
+    "propose_apply_voucher (ưu tiên truyền wallet_entitlement_id nếu có) và/hoặc "
+    "propose_place_order. "
+    "Khi người dùng hỏi tìm voucher giảm nhiều nhất cho một mức tiền cụ thể, gọi "
+    "find_best_voucher với tổng đơn hàng (không cần tự bịa danh sách voucher, tool sẽ tự lấy từ "
+    "Backend) và chỉ tư vấn, không tự áp dụng. "
     "Khi người dùng đã nêu loại sản phẩm (ví dụ laptop, tai nghe, sạc, chuột) hoặc mục đích "
     "kèm ngân sách, PHẢI gọi ngay search_products ở lượt đầu tiên để tìm ứng viên thật từ "
     "catalog trước khi trả lời (có thể đặt max_price cao hơn ngân sách 15–20% để xét cả mẫu "

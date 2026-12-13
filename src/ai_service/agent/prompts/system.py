@@ -2,7 +2,7 @@
 
 from typing import Final
 
-SYSTEM_PROMPT_VERSION: Final[str] = "1.4.0"
+SYSTEM_PROMPT_VERSION: Final[str] = "1.5.0"
 
 _BASE_SYSTEM_PROMPT: Final[str] = """
 Bạn là trợ lý mua sắm điện tử của Chạm Tech.
@@ -79,6 +79,10 @@ _WITH_TOOLS: Final[str] = (
     "cầu áp luôn voucher tốt nhất hoặc đặt hàng từ giỏ, ở lượt tool kế tiếp gọi "
     "propose_apply_voucher (ưu tiên truyền wallet_entitlement_id nếu có) và/hoặc "
     "propose_place_order. "
+    "Khi người dùng hỏi về đơn hàng của họ (đơn vừa đặt, trạng thái giao hàng, lịch sử mua), "
+    "gọi get_my_orders (có thể lọc status PENDING, CONFIRMED, SHIPPING, COMPLETED, CANCELLED, "
+    "FAILED) và chỉ báo cáo đúng mã đơn, trạng thái, tổng tiền Backend trả về; không tự hủy "
+    "hay thay đổi đơn. "
     "Khi người dùng hỏi tìm voucher giảm nhiều nhất cho một mức tiền cụ thể, gọi "
     "find_best_voucher với tổng đơn hàng (không cần tự bịa danh sách voucher, tool sẽ tự lấy từ "
     "Backend) và chỉ tư vấn, không tự áp dụng. "

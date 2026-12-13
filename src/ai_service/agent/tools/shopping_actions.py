@@ -23,6 +23,10 @@ from ai_service.agent.tools.schemas import (
     CartSnapshotData,
     FindBestVoucherArgs,
     GetMyCartArgs,
+    GetMyOrdersArgs,
+    OrderItemPreviewSnapshot,
+    OrderListData,
+    OrderSummarySnapshot,
     PendingActionData,
     PreviewPricesWithVouchersArgs,
     ProductVoucherPriceItem,
@@ -433,6 +437,108 @@ async def _fetch_backend_cart(
     )
 
 
+def _to_order_summary(item: dict[str, Any]) -> OrderSummarySnapshot | None:
+    raw_id = item.get("id")
+    if not isinstance(raw_id, int) or isinstance(raw_id, bool) or raw_id < 1:
+        return None
+    number = _safe_short_text(item.get("orderNumber"))
+    status = _safe_short_text(item.get("status"))
+    total = _money_amount(item.get("payableTotal"), default=None)
+    if not number or not status or total is None or total < 0:
+        return None
+    discount = _money_amount(item.get("voucherDiscount"), default=Decimal(0)) or Decimal(0)
+    voucher = item.get("voucher")
+    previews: list[OrderItemPreviewSnapshot] = []
+    raw_previews = item.get("itemPreview")
+    if isinstance(raw_previews, list):
+        for preview in raw_previews[:3]:
+            if not isinstance(preview, dict):
+                continue
+            name = _safe_short_text(preview.get("productNameSnapshot"))
+            qty = preview.get("quantity")
+            if not name or not isinstance(qty, int) or isinstance(qty, bool) or qty < 1:
+                continue
+            previews.append(
+                OrderItemPreviewSnapshot(
+                    product_name=name,
+                    sku=_safe_short_text(preview.get("variantSkuSnapshot")),
+                    quantity=min(qty, 9999),
+                )
+            )
+
+    def _count(val: Any) -> int:
+        return val if isinstance(val, int) and not isinstance(val, bool) and val >= 0 else 0
+
+    return OrderSummarySnapshot(
+        order_id=raw_id,
+        order_number=number,
+        placed_at=_safe_short_text(item.get("placedAt"), max_len=64),
+        status=status,
+        payable_total_vnd=total,
+        voucher_discount_vnd=discount if discount >= 0 else Decimal(0),
+        voucher_code=_safe_short_text(voucher.get("code")) if isinstance(voucher, dict) else None,
+        item_count=_count(item.get("itemCount")),
+        item_preview=previews,
+        remaining_item_count=_count(item.get("remainingItemCount")),
+    )
+
+
+async def _fetch_backend_orders(
+    backend_client: httpx.AsyncClient | None,
+    auth_header: str | None,
+    arguments: GetMyOrdersArgs,
+) -> OrderListData:
+    if not auth_header or not auth_header.strip():
+        raise ProductProviderUnavailable("Cần đăng nhập để xem đơn hàng.")
+    if backend_client is None:
+        raise ProductProviderUnavailable("Chưa kết nối Backend để xem đơn hàng.")
+    params: dict[str, str] = {
+        "page": "0",
+        "size": str(arguments.limit),
+        "sort": "placedAt,desc",
+    }
+    if arguments.status is not None:
+        params["status"] = arguments.status
+    headers = {"Accept": "application/json", "Authorization": auth_header}
+    try:
+        async with backend_client.stream(
+            "GET", "/api/me/orders", params=params, headers=headers
+        ) as response:
+            if response.status_code in (401, 403):
+                raise ProductProviderUnavailable("Cần đăng nhập để xem đơn hàng.")
+            if not response.is_success:
+                raise BackendProductUnavailable("Không thể tải đơn hàng từ Backend.")
+            raw_body = await read_backend_response(response)
+    except (ProductProviderUnavailable, BackendProductUnavailable):
+        raise
+    except (httpx.HTTPError, BackendResponseTooLarge):
+        raise BackendProductUnavailable("Không thể tải đơn hàng từ Backend.") from None
+    try:
+        payload = json.loads(raw_body.decode("utf-8"))
+    except Exception:
+        raise InvalidProductPayload("Dữ liệu đơn hàng không hợp lệ.") from None
+    if not isinstance(payload, dict) or not isinstance(payload.get("items"), list):
+        raise InvalidProductPayload("Dữ liệu đơn hàng không hợp lệ.")
+    orders: list[OrderSummarySnapshot] = []
+    for entry in payload["items"]:
+        if isinstance(entry, dict):
+            parsed = _to_order_summary(entry)
+            if parsed is not None:
+                orders.append(parsed)
+        if len(orders) >= arguments.limit:
+            break
+    total = payload.get("totalItems")
+    total_orders = (
+        total if isinstance(total, int) and not isinstance(total, bool) and total >= 0 else 0
+    )
+    return OrderListData(
+        status_filter=arguments.status,
+        orders=orders,
+        total_orders=total_orders,
+        truncated=total_orders > len(orders),
+    )
+
+
 def register_shopping_action_tools(
     registry: ToolRegistry, *, backend_client: httpx.AsyncClient | None = None
 ) -> ToolRegistry:
@@ -470,6 +576,9 @@ def register_shopping_action_tools(
             REQUEST_AUTHORIZATION.get(),
             include_best_voucher=arguments.include_best_voucher,
         )
+
+    async def get_my_orders(arguments: GetMyOrdersArgs) -> OrderListData:
+        return await _fetch_backend_orders(backend_client, REQUEST_AUTHORIZATION.get(), arguments)
 
     async def propose_add_to_cart(arguments: ProposeAddToCartArgs) -> PendingActionData:
         return PendingActionData(
@@ -544,6 +653,18 @@ def register_shopping_action_tools(
             ),
             arguments=GetMyCartArgs,
             handler=get_my_cart,
+            source="backend",
+        )
+    )
+    registry.register(
+        Tool(
+            name="get_my_orders",
+            description=(
+                "Đọc tối đa 5 đơn hàng gần nhất của khách đã đăng nhập (mã đơn, trạng thái, tổng "
+                "thanh toán, voucher, sản phẩm tóm tắt); có thể lọc theo status. Chỉ đọc."
+            ),
+            arguments=GetMyOrdersArgs,
+            handler=get_my_orders,
             source="backend",
         )
     )

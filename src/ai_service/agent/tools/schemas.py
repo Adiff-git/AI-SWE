@@ -392,6 +392,48 @@ class CartSnapshotData(BaseModel):
     )
 
 
+type OrderStatus = Literal["PENDING", "CONFIRMED", "SHIPPING", "COMPLETED", "CANCELLED", "FAILED"]
+
+
+class GetMyOrdersArgs(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+    status: OrderStatus | None = None
+    limit: int = Field(default=5, ge=1, le=5)
+
+
+class OrderItemPreviewSnapshot(BaseModel):
+    model_config = ConfigDict(strict=True, extra="ignore", frozen=True)
+
+    product_name: ShortText
+    sku: ShortText | None = None
+    quantity: int = Field(ge=1, le=9999)
+
+
+class OrderSummarySnapshot(BaseModel):
+    model_config = ConfigDict(strict=True, extra="ignore", frozen=True)
+
+    order_id: int = Field(ge=1)
+    order_number: ShortText
+    placed_at: ShortText | None = None
+    status: ShortText
+    payable_total_vnd: Money = Field(ge=0, allow_inf_nan=False)
+    voucher_discount_vnd: Money = Field(default=Decimal(0), ge=0, allow_inf_nan=False)
+    voucher_code: ShortText | None = None
+    item_count: int = Field(default=0, ge=0)
+    item_preview: list[OrderItemPreviewSnapshot] = Field(default_factory=list, max_length=3)
+    remaining_item_count: int = Field(default=0, ge=0)
+
+
+class OrderListData(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+    status_filter: ShortText | None = None
+    orders: list[OrderSummarySnapshot] = Field(default_factory=list, max_length=5)
+    total_orders: int = Field(default=0, ge=0)
+    truncated: bool = False
+
+
 class ProposeAddToCartArgs(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
 
@@ -444,6 +486,7 @@ type ToolData = (
     | BestVoucherData
     | VoucherPricePreviewData
     | CartSnapshotData
+    | OrderListData
     | PendingActionData
 )
 

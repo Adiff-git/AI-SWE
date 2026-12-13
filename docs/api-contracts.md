@@ -86,7 +86,9 @@ Current HTTP 200 response:
   "session_id": null,
   "catalog_verified": false,
   "product_ids": [],
-  "recommended_product_ids": []
+  "recommended_product_ids": [],
+  "pending_actions": [],
+  "quick_replies": []
 }
 ```
 
@@ -99,6 +101,13 @@ evidence order. `recommended_product_ids` selects up to 3 prioritized unique IDs
 from `product_ids` (preferring detail lookups and products mentioned in `answer`).
 Partial successful evidence can yield IDs with verification false.
 Empty/missing successful lookups can yield verification true with no IDs.
+
+`pending_actions` (≤3) lists confirmation-gated proposals (`ADD_TO_CART`,
+`APPLY_VOUCHER`, `PLACE_ORDER`) with `requires_confirmation: true`, `summary` and a
+Backend-shaped `payload`; the AI never mutates cart/order/payment itself.
+`quick_replies` (≤4, ≤80 chars) are extracted from a trailing
+`Gợi ý chọn nhanh: A | B | C` line for UI chips. Customer-scoped tools receive the
+caller's `Authorization` header forwarded by Backend.
 
 SWE-68 adds internal read-only `search_products` and `get_product_details` tool
 definitions and a bounded tool-calling loop. These are not new HTTP routes.

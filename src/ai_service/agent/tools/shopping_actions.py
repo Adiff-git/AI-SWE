@@ -15,11 +15,14 @@ from ai_service.agent.tools.schemas import (
     BestVoucherData,
     FindBestVoucherArgs,
     PendingActionData,
+    PreviewPricesWithVouchersArgs,
+    ProductVoucherPriceItem,
     ProposeAddToCartArgs,
     ProposeApplyVoucherArgs,
     ProposePlaceOrderArgs,
     VoucherCandidate,
     VoucherEvaluationItem,
+    VoucherPricePreviewData,
 )
 from ai_service.integrations.backend_client import BackendResponseTooLarge, read_backend_response
 
@@ -201,6 +204,39 @@ def evaluate_vouchers(arguments: FindBestVoucherArgs) -> BestVoucherData:
     )
 
 
+def evaluate_voucher_prices(arguments: PreviewPricesWithVouchersArgs) -> VoucherPricePreviewData:
+    """Compute the best eligible voucher and post-voucher price for each candidate item."""
+    vouchers = arguments.vouchers or []
+    preview_items: list[ProductVoucherPriceItem] = []
+    for target in arguments.items:
+        subtotal = target.unit_price_vnd * Decimal(target.quantity)
+        best = evaluate_vouchers(FindBestVoucherArgs(cart_subtotal_vnd=subtotal, vouchers=vouchers))
+        final_price = subtotal - best.max_discount_vnd
+        if final_price < Decimal(0):
+            final_price = Decimal(0)
+        within_budget = (
+            final_price <= arguments.budget_vnd if arguments.budget_vnd is not None else None
+        )
+        preview_items.append(
+            ProductVoucherPriceItem(
+                product_id=target.product_id,
+                product_name=target.product_name,
+                quantity=target.quantity,
+                subtotal_vnd=subtotal,
+                best_voucher_code=best.best_code,
+                best_wallet_entitlement_id=best.best_wallet_entitlement_id,
+                discount_vnd=best.max_discount_vnd,
+                final_price_vnd=final_price,
+                within_budget=within_budget,
+            )
+        )
+    return VoucherPricePreviewData(
+        budget_vnd=arguments.budget_vnd,
+        available_voucher_count=len(vouchers),
+        items=preview_items,
+    )
+
+
 def register_shopping_action_tools(
     registry: ToolRegistry, *, backend_client: httpx.AsyncClient | None = None
 ) -> ToolRegistry:
@@ -216,6 +252,20 @@ def register_shopping_action_tools(
             return BestVoucherData()
         return evaluate_vouchers(
             FindBestVoucherArgs(cart_subtotal_vnd=arguments.cart_subtotal_vnd, vouchers=fetched)
+        )
+
+    async def preview_prices_with_vouchers(
+        arguments: PreviewPricesWithVouchersArgs,
+    ) -> VoucherPricePreviewData:
+        if arguments.vouchers is not None or backend_client is None:
+            return evaluate_voucher_prices(arguments)
+        fetched = await _fetch_backend_vouchers(backend_client, REQUEST_AUTHORIZATION.get())
+        return evaluate_voucher_prices(
+            PreviewPricesWithVouchersArgs(
+                items=arguments.items,
+                budget_vnd=arguments.budget_vnd,
+                vouchers=fetched,
+            )
         )
 
     async def propose_add_to_cart(arguments: ProposeAddToCartArgs) -> PendingActionData:
@@ -269,6 +319,19 @@ def register_shopping_action_tools(
             ),
             arguments=FindBestVoucherArgs,
             handler=find_best_voucher,
+            source="backend",
+        )
+    )
+    registry.register(
+        Tool(
+            name="preview_prices_with_vouchers",
+            description=(
+                "Tính giá dự kiến sau khi áp voucher tốt nhất từ Backend cho tối đa 5 sản phẩm "
+                "ứng viên trong một lần gọi (kèm kiểm tra ngân sách budget_vnd nếu có); "
+                "không tự áp dụng voucher."
+            ),
+            arguments=PreviewPricesWithVouchersArgs,
+            handler=preview_prices_with_vouchers,
             source="backend",
         )
     )

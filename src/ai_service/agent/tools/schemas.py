@@ -303,8 +303,47 @@ class BestVoucherData(BaseModel):
 
     best_code: ShortText | None = None
     best_wallet_entitlement_id: int | None = None
-    max_discount_vnd: Money = Field(ge=0, allow_inf_nan=False)
+    max_discount_vnd: Money = Field(default=Decimal(0), ge=0, allow_inf_nan=False)
     evaluations: list[VoucherEvaluationItem] = Field(default_factory=list, max_length=20)
+
+
+class VoucherPricePreviewTarget(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+    product_id: Identifier
+    product_name: ShortText | None = None
+    unit_price_vnd: Money = Field(ge=0, le=Decimal("1e15"), allow_inf_nan=False)
+    quantity: int = Field(default=1, ge=1, le=999)
+
+
+class PreviewPricesWithVouchersArgs(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+    items: list[VoucherPricePreviewTarget] = Field(min_length=1, max_length=5)
+    budget_vnd: Money | None = Field(default=None, ge=0, le=Decimal("1e15"), allow_inf_nan=False)
+    vouchers: list[VoucherCandidate] | None = Field(default=None, max_length=20)
+
+
+class ProductVoucherPriceItem(BaseModel):
+    model_config = ConfigDict(strict=True, extra="ignore", frozen=True)
+
+    product_id: Identifier
+    product_name: ShortText | None = None
+    quantity: int = Field(ge=1, le=999)
+    subtotal_vnd: Money = Field(ge=0, allow_inf_nan=False)
+    best_voucher_code: ShortText | None = None
+    best_wallet_entitlement_id: int | None = None
+    discount_vnd: Money = Field(ge=0, allow_inf_nan=False)
+    final_price_vnd: Money = Field(ge=0, allow_inf_nan=False)
+    within_budget: bool | None = None
+
+
+class VoucherPricePreviewData(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+    budget_vnd: Money | None = None
+    available_voucher_count: int = Field(default=0, ge=0)
+    items: list[ProductVoucherPriceItem] = Field(default_factory=list, max_length=5)
 
 
 class ProposeAddToCartArgs(BaseModel):
@@ -357,6 +396,7 @@ type ToolData = (
     | CategoryListData
     | ProductReviewsData
     | BestVoucherData
+    | VoucherPricePreviewData
     | PendingActionData
 )
 

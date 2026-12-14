@@ -922,6 +922,10 @@ def test_get_product_reviews_strips_author_pii_and_truncates_comments():
     data = result.data
     assert data.review_count == 12
     assert str(data.average_rating) == "4.65"
+    assert data.sampled_review_count == 1
+    assert data.verified_purchase_count == 1
+    assert data.positive_sample_count == 1
+    assert data.critical_sample_count == 0
     assert data.reviews_truncated is True
     assert len(data.reviews) == 1
     review = data.reviews[0]
@@ -959,3 +963,62 @@ def test_get_product_reviews_returns_not_found_and_rejects_bad_rating():
     assert missing.status == "not_found"
     assert bad.status == "error"
     assert bad.error_code == "invalid_arguments"
+
+
+def test_get_product_reviews_computes_digest_counts_across_mixed_ratings():
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == f"/api/products/{PRODUCT_ID}/rating-summary":
+            return httpx.Response(
+                200,
+                json={
+                    "reviewCount": 3,
+                    "averageRating": 3.67,
+                    "ratingDistribution": {"1": 0, "2": 1, "3": 0, "4": 1, "5": 1},
+                },
+            )
+        return httpx.Response(
+            200,
+            json={
+                "items": [
+                    {
+                        "id": 1,
+                        "rating": 5,
+                        "comment": "Pin khỏe, sạc rất nhanh.",
+                        "verifiedPurchase": True,
+                        "purchasedOptions": {},
+                    },
+                    {
+                        "id": 2,
+                        "rating": 4,
+                        "comment": "Thiết kế gọn nhẹ.",
+                        "verifiedPurchase": False,
+                        "purchasedOptions": {},
+                    },
+                    {
+                        "id": 3,
+                        "rating": 2,
+                        "comment": "Hơi nóng khi cắm sạc liên tục.",
+                        "verifiedPurchase": True,
+                        "purchasedOptions": {},
+                    },
+                ],
+                "page": 0,
+                "size": 5,
+                "totalElements": 3,
+                "totalPages": 1,
+            },
+        )
+
+    async def run():
+        async with httpx.AsyncClient(
+            base_url="http://backend.test", transport=httpx.MockTransport(handler)
+        ) as client:
+            registry = create_product_tools(BackendProductProvider(client))
+            return await registry.execute(call("get_product_reviews", {"product_id": PRODUCT_ID}))
+
+    result = asyncio.run(run())
+    assert result.status == "ok" and result.data is not None
+    assert result.data.sampled_review_count == 3
+    assert result.data.verified_purchase_count == 2
+    assert result.data.positive_sample_count == 2
+    assert result.data.critical_sample_count == 1

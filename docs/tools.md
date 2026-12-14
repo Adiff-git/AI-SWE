@@ -25,7 +25,7 @@ state-changing intents are only returned as confirmation-gated `pending_actions`
 | `search_products` | Required `query` (1–200 characters), optional `category` (1–128), `brand_ids`, `min_price`, `max_price`, `currency`, `sort`, `spec_filters` | Up to five product DTOs and `truncated` |
 | `get_product_details` | Required `product_id` (1–128 characters; Backend requires lowercase UUID) | One product DTO with variant details, or `not_found` |
 | `list_categories` | Empty strict object `{}` | Up to 50 category DTOs (`category_id`, `name`, `parent_category_id`) and `truncated` |
-| `get_product_reviews` | Required `product_id`, optional `rating` (1–5), `sort` | Rating summary and up to 5 sanitized reviews (no author PII/images), or `not_found` |
+| `get_product_reviews` | Required `product_id`, optional `rating` (1–5), `sort` | Rating summary, sample digest counts (`sampled_review_count`, `verified_purchase_count`, `positive_sample_count`, `critical_sample_count`), and up to 5 sanitized reviews (no author PII/images), or `not_found` |
 
 Voucher, cart and order tools below are customer-scoped. They forward
 only the caller's `Authorization` header (request-local `ContextVar`) to fixed
@@ -36,9 +36,9 @@ result is `not_available`.
 
 | Tool | Arguments | Result data |
 | --- | --- | --- |
-| `get_my_cart` | Optional `include_best_voucher` (default true) | `GET /api/me/cart`: up to 10 sanitized rows (`items_truncated`), selected subtotal, applied voucher/discount/final total, plus `recommended_voucher_code`/`recommended_wallet_entitlement_id`/`estimated_total_after_best_voucher_vnd` from `/api/me/vouchers` |
+| `get_my_cart` | Optional `include_best_voucher` (default true) | `GET /api/me/cart`: up to 10 sanitized rows (`items_truncated`, `available_quantity`, `low_stock`), `cart_warnings`, selected subtotal, applied voucher/discount/final total, `recommended_voucher_code`/`recommended_wallet_entitlement_id`, and `next_tier_vouchers` (`missing_amount_vnd`, `extra_savings_vnd`) |
 | `get_my_orders` | Optional `status` (`PENDING`…`FAILED`), `limit` 1–5 | `GET /api/me/orders?sort=placedAt,desc`: order number, status, payable total, voucher, ≤3 item previews, `total_orders`, `truncated`; no recipient/address/phone |
-| `find_best_voucher` | Required `cart_subtotal_vnd`, optional `vouchers` | Best eligible voucher and per-voucher evaluations (deterministic Decimal math) |
+| `find_best_voucher` | Required `cart_subtotal_vnd`, optional `vouchers` | Best eligible voucher, per-voucher evaluations, and `next_tier_vouchers` threshold hints (deterministic Decimal math) |
 | `preview_prices_with_vouchers` | 1–5 `items` (`product_id`, `unit_price_vnd`, `quantity`), optional `budget_vnd` | Per-item best voucher, discount, final price, `within_budget`; vouchers fetched once |
 | `propose_add_to_cart` / `propose_apply_voucher` / `propose_place_order` | Variant+quantity / code or `wallet_entitlement_id` / optional address, payment, note | `PendingActionData` only (no Backend mutation). Voucher codes resolve to `walletEntitlementId` when possible; payment stays customer-controlled at `/checkout` |
 
@@ -106,7 +106,7 @@ support OpenAI-compatible Chat Completions function tools and tool-choice fields
 Inject `create_product_tools()` into `ShoppingAgent(llm, tools=...)` to enable this
 path. Without a registry, or with an empty one, the old text path still makes one
 LLM call. Tool-only output remains invalid on the old text-only interface.
-The prompt version is 1.5.0, selected with trusted capability context. Tool results
+The prompt version is 1.6.0, selected with trusted capability context. Tool results
 stay under the tool role and are untrusted data even when schema-valid. Field
 validation is not a semantic prompt-injection detector or proof of model grounding.
 

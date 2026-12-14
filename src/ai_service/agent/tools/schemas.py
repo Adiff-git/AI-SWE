@@ -262,6 +262,10 @@ class ProductReviewsData(BaseModel):
     review_count: int = Field(ge=0)
     average_rating: Money | None = None
     rating_distribution: dict[str, int] = Field(default_factory=dict)
+    sampled_review_count: int = Field(default=0, ge=0)
+    verified_purchase_count: int = Field(default=0, ge=0)
+    positive_sample_count: int = Field(default=0, ge=0)
+    critical_sample_count: int = Field(default=0, ge=0)
     reviews: list[ProductReviewItem] = Field(default_factory=list, max_length=5)
     reviews_truncated: bool = False
 

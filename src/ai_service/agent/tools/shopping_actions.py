@@ -1,0 +1,826 @@
+"""Read-only voucher evaluation and confirmation-gated shopping action proposals."""
+
+from __future__ import annotations
+
+import json
+import re
+from contextvars import ContextVar
+from datetime import UTC, datetime
+from decimal import ROUND_FLOOR, Decimal
+from typing import Any
+
+import httpx
+
+from ai_service.agent.tools.provider import (
+    BackendProductUnavailable,
+    InvalidProductPayload,
+    ProductProviderUnavailable,
+)
+from ai_service.agent.tools.registry import Tool, ToolRegistry
+from ai_service.agent.tools.schemas import (
+    BestVoucherData,
+    CartItemSnapshot,
+    CartSnapshotData,
+    FindBestVoucherArgs,
+    GetMyCartArgs,
+    GetMyOrdersArgs,
+    OrderItemPreviewSnapshot,
+    OrderListData,
+    OrderSummarySnapshot,
+    PendingActionData,
+    PreviewPricesWithVouchersArgs,
+    ProductVoucherPriceItem,
+    ProposeAddToCartArgs,
+    ProposeApplyVoucherArgs,
+    ProposePlaceOrderArgs,
+    VoucherCandidate,
+    VoucherEvaluationItem,
+    VoucherPricePreviewData,
+    VoucherUpgradeHint,
+)
+from ai_service.integrations.backend_client import BackendResponseTooLarge, read_backend_response
+
+REQUEST_AUTHORIZATION: ContextVar[str | None] = ContextVar("request_authorization", default=None)
+_CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]+")
+MAX_CART_SNAPSHOT_ITEMS = 10
+MAX_CART_WARNINGS = 6
+LOW_STOCK_THRESHOLD = 3
+
+
+def _safe_short_text(raw: Any, *, max_len: int = 200) -> str | None:
+    if not isinstance(raw, str):
+        return None
+    cleaned = _CONTROL_CHARS_RE.sub(" ", raw).strip()
+    if not cleaned:
+        return None
+    return cleaned[:max_len]
+
+
+def _money_amount(raw: Any, *, default: Decimal | None = Decimal(0)) -> Decimal | None:
+    if raw is None:
+        return default
+    if isinstance(raw, dict):
+        raw = raw.get("amount")
+        if raw is None:
+            return default
+    if isinstance(raw, bool):
+        return default
+    try:
+        return Decimal(str(raw))
+    except Exception:
+        return default
+
+
+def _parse_iso_dt(value: Any) -> datetime | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=UTC)
+        return parsed
+    except ValueError:
+        return None
+
+
+def _to_voucher_candidate(item: dict[str, Any], now: datetime) -> VoucherCandidate | None:
+    code = item.get("code")
+    if not isinstance(code, str) or not code.strip():
+        return None
+    raw_type = str(item.get("discountType") or item.get("discount_type") or "").upper()
+    discount_type = "FIXED" if raw_type in ("FIXED", "FIXED_AMOUNT") else "PERCENTAGE"
+    discount_value = _money_amount(
+        item.get("discountValue") or item.get("discount_value"), default=None
+    )
+    if discount_value is None or discount_value <= 0:
+        return None
+    min_order = _money_amount(
+        item.get("minimumSubtotal") if "minimumSubtotal" in item else item.get("min_order_vnd"),
+        default=Decimal(0),
+    )
+    max_discount = _money_amount(
+        item.get("maximumDiscount") if "maximumDiscount" in item else item.get("max_discount_vnd"),
+        default=None,
+    )
+    if max_discount is not None and max_discount <= 0:
+        max_discount = None
+    valid_from = _parse_iso_dt(item.get("validFrom") or item.get("valid_from"))
+    valid_until = _parse_iso_dt(item.get("validUntil") or item.get("valid_until"))
+    expired = bool(item.get("expired", False))
+    if valid_until is not None and now > valid_until:
+        expired = True
+    active = bool(item.get("enabled", item.get("active", True)))
+    if valid_from is not None and now < valid_from:
+        active = False
+    state = item.get("state")
+    if isinstance(state, str) and state.upper() == "CONSUMED":
+        active = False
+    raw_entitlement = item.get("walletEntitlementId") or item.get("wallet_entitlement_id")
+    entitlement_id = (
+        raw_entitlement
+        if isinstance(raw_entitlement, int)
+        and not isinstance(raw_entitlement, bool)
+        and raw_entitlement > 0
+        else None
+    )
+    return VoucherCandidate(
+        code=code.strip(),
+        wallet_entitlement_id=entitlement_id,
+        discount_type=discount_type,
+        discount_value=discount_value,
+        min_order_vnd=min_order if min_order is not None and min_order >= 0 else Decimal(0),
+        max_discount_vnd=max_discount,
+        active=active,
+        expired=expired,
+    )
+
+
+async def _fetch_backend_vouchers(
+    backend_client: httpx.AsyncClient, auth_header: str | None
+) -> list[VoucherCandidate]:
+    path = "/api/me/vouchers" if auth_header else "/api/vouchers"
+    headers = {"Accept": "application/json"}
+    if auth_header:
+        headers["Authorization"] = auth_header
+    try:
+        async with backend_client.stream("GET", path, headers=headers) as response:
+            if response.status_code in (401, 403):
+                raise ProductProviderUnavailable(
+                    "Cần đăng nhập tài khoản khách hàng để kiểm tra danh sách voucher."
+                )
+            if not response.is_success:
+                raise ProductProviderUnavailable("Không thể tải danh sách voucher từ Backend.")
+            raw_body = await read_backend_response(response)
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code in (401, 403):
+            raise ProductProviderUnavailable(
+                "Cần đăng nhập tài khoản khách hàng để kiểm tra danh sách voucher."
+            ) from None
+        raise ProductProviderUnavailable("Không thể tải danh sách voucher từ Backend.") from None
+    except (httpx.HTTPError, BackendResponseTooLarge):
+        raise ProductProviderUnavailable("Không thể tải danh sách voucher từ Backend.") from None
+
+    try:
+        payload = json.loads(raw_body.decode("utf-8"))
+    except Exception:
+        raise ProductProviderUnavailable("Dữ liệu voucher từ Backend không hợp lệ.") from None
+
+    raw_items = payload.get("items", []) if isinstance(payload, dict) else payload
+    if not isinstance(raw_items, list):
+        return []
+    now = datetime.now(UTC)
+    candidates: list[VoucherCandidate] = []
+    for raw_item in raw_items:
+        if not isinstance(raw_item, dict):
+            continue
+        candidate = _to_voucher_candidate(raw_item, now)
+        if candidate is not None:
+            candidates.append(candidate)
+        if len(candidates) >= 20:
+            break
+    return candidates
+
+
+def _compute_discount(
+    subtotal: Decimal, voucher: VoucherCandidate
+) -> tuple[bool, Decimal, str | None]:
+    if not voucher.active:
+        return False, Decimal(0), "Voucher chưa kích hoạt"
+    if voucher.expired:
+        return False, Decimal(0), "Voucher đã hết hạn"
+    if subtotal < voucher.min_order_vnd:
+        return False, Decimal(0), f"Chưa đạt đơn tối thiểu {voucher.min_order_vnd} VND"
+
+    if voucher.discount_type == "FIXED":
+        discount = voucher.discount_value
+    else:
+        discount = (subtotal * voucher.discount_value / Decimal(100)).to_integral_value(
+            rounding=ROUND_FLOOR
+        )
+    if voucher.max_discount_vnd is not None and discount > voucher.max_discount_vnd:
+        discount = voucher.max_discount_vnd
+    if discount > subtotal:
+        discount = subtotal
+    return True, discount, None
+
+
+def _compute_upgrade_hints(
+    subtotal: Decimal,
+    vouchers: list[VoucherCandidate],
+    *,
+    baseline_discount: Decimal,
+) -> list[VoucherUpgradeHint]:
+    hints: list[VoucherUpgradeHint] = []
+    for voucher in vouchers:
+        if not voucher.active or voucher.expired or voucher.min_order_vnd <= subtotal:
+            continue
+        eligible_at_min, potential_discount, _ = _compute_discount(voucher.min_order_vnd, voucher)
+        if not eligible_at_min or potential_discount <= baseline_discount:
+            continue
+        missing = voucher.min_order_vnd - subtotal
+        extra = potential_discount - baseline_discount
+        hints.append(
+            VoucherUpgradeHint(
+                code=voucher.code,
+                wallet_entitlement_id=voucher.wallet_entitlement_id,
+                min_order_vnd=voucher.min_order_vnd,
+                missing_amount_vnd=missing,
+                potential_discount_vnd=potential_discount,
+                extra_savings_vnd=extra,
+            )
+        )
+    hints.sort(key=lambda item: (item.missing_amount_vnd, -item.extra_savings_vnd))
+    return hints[:2]
+
+
+def evaluate_vouchers(arguments: FindBestVoucherArgs) -> BestVoucherData:
+    """Evaluate voucher candidates and return the highest-discount eligible voucher."""
+    vouchers = arguments.vouchers or []
+    evaluations: list[VoucherEvaluationItem] = []
+    best: VoucherEvaluationItem | None = None
+    for voucher in vouchers:
+        eligible, discount, reason = _compute_discount(arguments.cart_subtotal_vnd, voucher)
+        item = VoucherEvaluationItem(
+            code=voucher.code,
+            wallet_entitlement_id=voucher.wallet_entitlement_id,
+            eligible=eligible,
+            discount_vnd=discount,
+            reason=reason,
+        )
+        evaluations.append(item)
+        if eligible and (best is None or item.discount_vnd > best.discount_vnd):
+            best = item
+
+    best_discount = best.discount_vnd if best else Decimal(0)
+    next_tier = _compute_upgrade_hints(
+        arguments.cart_subtotal_vnd,
+        vouchers,
+        baseline_discount=best_discount,
+    )
+    return BestVoucherData(
+        best_code=best.code if best else None,
+        best_wallet_entitlement_id=best.wallet_entitlement_id if best else None,
+        max_discount_vnd=best_discount,
+        evaluations=evaluations,
+        next_tier_vouchers=next_tier,
+    )
+
+
+def evaluate_voucher_prices(arguments: PreviewPricesWithVouchersArgs) -> VoucherPricePreviewData:
+    """Compute the best eligible voucher and post-voucher price for each candidate item."""
+    vouchers = arguments.vouchers or []
+    preview_items: list[ProductVoucherPriceItem] = []
+    for target in arguments.items:
+        subtotal = target.unit_price_vnd * Decimal(target.quantity)
+        best = evaluate_vouchers(FindBestVoucherArgs(cart_subtotal_vnd=subtotal, vouchers=vouchers))
+        final_price = subtotal - best.max_discount_vnd
+        if final_price < Decimal(0):
+            final_price = Decimal(0)
+        within_budget = (
+            final_price <= arguments.budget_vnd if arguments.budget_vnd is not None else None
+        )
+        preview_items.append(
+            ProductVoucherPriceItem(
+                product_id=target.product_id,
+                product_name=target.product_name,
+                quantity=target.quantity,
+                subtotal_vnd=subtotal,
+                best_voucher_code=best.best_code,
+                best_wallet_entitlement_id=best.best_wallet_entitlement_id,
+                discount_vnd=best.max_discount_vnd,
+                final_price_vnd=final_price,
+                within_budget=within_budget,
+            )
+        )
+    return VoucherPricePreviewData(
+        budget_vnd=arguments.budget_vnd,
+        available_voucher_count=len(vouchers),
+        items=preview_items,
+    )
+
+
+def _to_cart_item_snapshot(item: dict[str, Any]) -> CartItemSnapshot | None:
+    raw_id = item.get("id")
+    if not isinstance(raw_id, int) or isinstance(raw_id, bool) or raw_id < 1:
+        return None
+    product_id = _safe_short_text(item.get("productId"), max_len=128)
+    variant_id = _safe_short_text(item.get("variantId"), max_len=128)
+    product_name = _safe_short_text(item.get("productName"), max_len=200)
+    if not product_id or not variant_id or not product_name:
+        return None
+    raw_qty = item.get("quantity", 1)
+    if not isinstance(raw_qty, int) or isinstance(raw_qty, bool) or raw_qty < 1:
+        return None
+    quantity = min(raw_qty, 999)
+    options: dict[str, str] = {}
+    raw_options = item.get("options")
+    if isinstance(raw_options, dict):
+        for k, v in raw_options.items():
+            key_text = _safe_short_text(str(k), max_len=128)
+            val_text = _safe_short_text(str(v), max_len=200) if v is not None else None
+            if key_text and val_text:
+                options[key_text] = val_text
+            if len(options) >= 5:
+                break
+    raw_avail = item.get("availability")
+    avail_status = (
+        _safe_short_text(raw_avail.get("status"), max_len=200)
+        if isinstance(raw_avail, dict)
+        else None
+    )
+    raw_avail_qty = raw_avail.get("availableQuantity") if isinstance(raw_avail, dict) else None
+    avail_qty = (
+        raw_avail_qty
+        if isinstance(raw_avail_qty, int)
+        and not isinstance(raw_avail_qty, bool)
+        and raw_avail_qty >= 0
+        else None
+    )
+    purchasable = bool(item.get("purchasable", True))
+    avail_reason = _safe_short_text(item.get("availabilityReason"), max_len=200)
+    low_stock = bool(
+        purchasable
+        and avail_status != "OUT_OF_STOCK"
+        and avail_qty is not None
+        and 0 < avail_qty <= LOW_STOCK_THRESHOLD
+    )
+    unit_price = _money_amount(item.get("unitPrice"), default=None)
+    subtotal = _money_amount(item.get("subtotal"), default=None)
+    return CartItemSnapshot(
+        cart_item_id=raw_id,
+        product_id=product_id,
+        variant_id=variant_id,
+        product_name=product_name,
+        sku=_safe_short_text(item.get("sku"), max_len=200),
+        options=options,
+        quantity=quantity,
+        selected=bool(item.get("selected", True)),
+        purchasable=purchasable,
+        unit_price_vnd=unit_price if unit_price is not None and unit_price >= 0 else None,
+        subtotal_vnd=subtotal if subtotal is not None and subtotal >= 0 else None,
+        available_quantity=avail_qty,
+        low_stock=low_stock,
+        availability_status=avail_status,
+        availability_reason=avail_reason,
+    )
+
+
+def _build_cart_item_warning(item: CartItemSnapshot) -> str | None:
+    short_name = item.product_name[:90]
+    if (
+        not item.purchasable
+        or item.availability_status == "OUT_OF_STOCK"
+        or item.availability_reason is not None
+    ):
+        if (
+            item.availability_reason == "INSUFFICIENT_STOCK"
+            and item.available_quantity is not None
+            and item.available_quantity > 0
+        ):
+            return (
+                f"{short_name}: chọn {item.quantity} nhưng kho chỉ còn "
+                f"{item.available_quantity} (INSUFFICIENT_STOCK)"
+            )
+        reason_label = item.availability_reason or item.availability_status or "OUT_OF_STOCK"
+        return f"{short_name}: hiện không thể mua ({reason_label})"
+    if item.low_stock and item.available_quantity is not None:
+        return f"{short_name}: sắp hết hàng (chỉ còn {item.available_quantity} sản phẩm)"
+    return None
+
+
+async def _fetch_backend_cart(
+    backend_client: httpx.AsyncClient | None,
+    auth_header: str | None,
+    *,
+    include_best_voucher: bool = True,
+) -> CartSnapshotData:
+    if not auth_header or not auth_header.strip():
+        raise ProductProviderUnavailable("Cần đăng nhập tài khoản khách hàng để xem giỏ hàng.")
+    if backend_client is None:
+        raise ProductProviderUnavailable("Chưa kết nối Backend để xem giỏ hàng.")
+
+    headers = {"Accept": "application/json", "Authorization": auth_header}
+    try:
+        async with backend_client.stream("GET", "/api/me/cart", headers=headers) as response:
+            if response.status_code in (401, 403):
+                raise ProductProviderUnavailable(
+                    "Cần đăng nhập tài khoản khách hàng để xem giỏ hàng."
+                )
+            if not response.is_success:
+                raise BackendProductUnavailable("Không thể tải giỏ hàng từ Backend.")
+            raw_body = await read_backend_response(response)
+    except ProductProviderUnavailable:
+        raise
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code in (401, 403):
+            raise ProductProviderUnavailable(
+                "Cần đăng nhập tài khoản khách hàng để xem giỏ hàng."
+            ) from None
+        raise BackendProductUnavailable("Không thể tải giỏ hàng từ Backend.") from None
+    except (httpx.HTTPError, BackendResponseTooLarge):
+        raise BackendProductUnavailable("Không thể tải giỏ hàng từ Backend.") from None
+
+    try:
+        payload = json.loads(raw_body.decode("utf-8"))
+    except Exception:
+        raise InvalidProductPayload("Dữ liệu giỏ hàng từ Backend không hợp lệ.") from None
+    if not isinstance(payload, dict):
+        raise InvalidProductPayload("Dữ liệu giỏ hàng từ Backend không hợp lệ.")
+
+    raw_items = payload.get("items")
+    if not isinstance(raw_items, list):
+        raise InvalidProductPayload("Danh sách sản phẩm trong giỏ hàng không hợp lệ.")
+
+    items: list[CartItemSnapshot] = []
+    warnings: list[str] = []
+    items_truncated = False
+    for entry in raw_items:
+        if not isinstance(entry, dict):
+            continue
+        parsed_item = _to_cart_item_snapshot(entry)
+        if parsed_item is None:
+            continue
+        if len(warnings) < MAX_CART_WARNINGS:
+            item_warning = _build_cart_item_warning(parsed_item)
+            if item_warning is not None:
+                warnings.append(item_warning[:200])
+        if len(items) < MAX_CART_SNAPSHOT_ITEMS:
+            items.append(parsed_item)
+        else:
+            items_truncated = True
+
+    cleared_reason = _safe_short_text(payload.get("voucherSelectionClearedReason"), max_len=140)
+    if cleared_reason is not None and len(warnings) < MAX_CART_WARNINGS:
+        warnings.append(f"Voucher trước đó đã tự động gỡ khỏi giỏ ({cleared_reason})"[:200])
+
+    selected_subtotal = _money_amount(payload.get("selectedSubtotal"), default=Decimal(0))
+    if selected_subtotal is None or selected_subtotal < 0:
+        selected_subtotal = Decimal(0)
+    voucher_discount = _money_amount(payload.get("voucherDiscount"), default=Decimal(0))
+    if voucher_discount is None or voucher_discount < 0:
+        voucher_discount = Decimal(0)
+    final_total = _money_amount(payload.get("finalTotal"), default=Decimal(0))
+    if final_total is None or final_total < 0:
+        final_total = max(Decimal(0), selected_subtotal - voucher_discount)
+
+    raw_voucher = payload.get("voucher")
+    applied_code = (
+        _safe_short_text(raw_voucher.get("code"), max_len=200)
+        if isinstance(raw_voucher, dict)
+        else None
+    )
+    raw_ent_id = raw_voucher.get("walletEntitlementId") if isinstance(raw_voucher, dict) else None
+    applied_entitlement_id = (
+        raw_ent_id
+        if isinstance(raw_ent_id, int) and not isinstance(raw_ent_id, bool) and raw_ent_id > 0
+        else None
+    )
+
+    rec_code: str | None = applied_code
+    rec_entitlement_id: int | None = applied_entitlement_id
+    rec_discount: Decimal = voucher_discount
+    est_total: Decimal = final_total
+    next_tier: list[VoucherUpgradeHint] = []
+
+    if include_best_voucher and selected_subtotal > 0:
+        try:
+            vouchers = await _fetch_backend_vouchers(backend_client, auth_header)
+        except ProductProviderUnavailable:
+            vouchers = []
+        if vouchers:
+            best = evaluate_vouchers(
+                FindBestVoucherArgs(cart_subtotal_vnd=selected_subtotal, vouchers=vouchers)
+            )
+            if best.max_discount_vnd > rec_discount:
+                rec_code = best.best_code
+                rec_entitlement_id = best.best_wallet_entitlement_id
+                rec_discount = best.max_discount_vnd
+                est_total = max(Decimal(0), selected_subtotal - rec_discount)
+            next_tier = _compute_upgrade_hints(
+                selected_subtotal,
+                vouchers,
+                baseline_discount=rec_discount,
+            )
+
+    def _nonneg_int(val: Any, fallback: int) -> int:
+        if isinstance(val, int) and not isinstance(val, bool) and val >= 0:
+            return val
+        return fallback
+
+    return CartSnapshotData(
+        items=items,
+        items_truncated=items_truncated,
+        total_item_count=_nonneg_int(payload.get("totalItemCount"), len(items)),
+        selected_item_count=_nonneg_int(
+            payload.get("selectedItemCount"), sum(1 for i in items if i.selected)
+        ),
+        selected_total_quantity=_nonneg_int(
+            payload.get("selectedTotalQuantity"),
+            sum(i.quantity for i in items if i.selected),
+        ),
+        selected_subtotal_vnd=selected_subtotal,
+        applied_voucher_code=applied_code,
+        applied_wallet_entitlement_id=applied_entitlement_id,
+        voucher_discount_vnd=voucher_discount,
+        final_total_vnd=final_total,
+        voucher_cleared_reason=cleared_reason,
+        recommended_voucher_code=rec_code,
+        recommended_wallet_entitlement_id=rec_entitlement_id,
+        recommended_discount_vnd=rec_discount,
+        estimated_total_after_best_voucher_vnd=est_total,
+        next_tier_vouchers=next_tier,
+        cart_warnings=warnings,
+    )
+
+
+def _to_order_summary(item: dict[str, Any]) -> OrderSummarySnapshot | None:
+    raw_id = item.get("id")
+    if not isinstance(raw_id, int) or isinstance(raw_id, bool) or raw_id < 1:
+        return None
+    number = _safe_short_text(item.get("orderNumber"))
+    status = _safe_short_text(item.get("status"))
+    total = _money_amount(item.get("payableTotal"), default=None)
+    if not number or not status or total is None or total < 0:
+        return None
+    discount = _money_amount(item.get("voucherDiscount"), default=Decimal(0)) or Decimal(0)
+    voucher = item.get("voucher")
+    previews: list[OrderItemPreviewSnapshot] = []
+    raw_previews = item.get("itemPreview")
+    if isinstance(raw_previews, list):
+        for preview in raw_previews[:3]:
+            if not isinstance(preview, dict):
+                continue
+            name = _safe_short_text(preview.get("productNameSnapshot"))
+            qty = preview.get("quantity")
+            if not name or not isinstance(qty, int) or isinstance(qty, bool) or qty < 1:
+                continue
+            previews.append(
+                OrderItemPreviewSnapshot(
+                    product_name=name,
+                    sku=_safe_short_text(preview.get("variantSkuSnapshot")),
+                    quantity=min(qty, 9999),
+                )
+            )
+
+    def _count(val: Any) -> int:
+        return val if isinstance(val, int) and not isinstance(val, bool) and val >= 0 else 0
+
+    return OrderSummarySnapshot(
+        order_id=raw_id,
+        order_number=number,
+        placed_at=_safe_short_text(item.get("placedAt"), max_len=64),
+        status=status,
+        payable_total_vnd=total,
+        voucher_discount_vnd=discount if discount >= 0 else Decimal(0),
+        voucher_code=_safe_short_text(voucher.get("code")) if isinstance(voucher, dict) else None,
+        item_count=_count(item.get("itemCount")),
+        item_preview=previews,
+        remaining_item_count=_count(item.get("remainingItemCount")),
+    )
+
+
+async def _fetch_backend_orders(
+    backend_client: httpx.AsyncClient | None,
+    auth_header: str | None,
+    arguments: GetMyOrdersArgs,
+) -> OrderListData:
+    if not auth_header or not auth_header.strip():
+        raise ProductProviderUnavailable("Cần đăng nhập để xem đơn hàng.")
+    if backend_client is None:
+        raise ProductProviderUnavailable("Chưa kết nối Backend để xem đơn hàng.")
+    params: dict[str, str] = {
+        "page": "0",
+        "size": str(arguments.limit),
+        "sort": "placedAt,desc",
+    }
+    if arguments.status is not None:
+        params["status"] = arguments.status
+    headers = {"Accept": "application/json", "Authorization": auth_header}
+    try:
+        async with backend_client.stream(
+            "GET", "/api/me/orders", params=params, headers=headers
+        ) as response:
+            if response.status_code in (401, 403):
+                raise ProductProviderUnavailable("Cần đăng nhập để xem đơn hàng.")
+            if not response.is_success:
+                raise BackendProductUnavailable("Không thể tải đơn hàng từ Backend.")
+            raw_body = await read_backend_response(response)
+    except (ProductProviderUnavailable, BackendProductUnavailable):
+        raise
+    except (httpx.HTTPError, BackendResponseTooLarge):
+        raise BackendProductUnavailable("Không thể tải đơn hàng từ Backend.") from None
+    try:
+        payload = json.loads(raw_body.decode("utf-8"))
+    except Exception:
+        raise InvalidProductPayload("Dữ liệu đơn hàng không hợp lệ.") from None
+    if not isinstance(payload, dict) or not isinstance(payload.get("items"), list):
+        raise InvalidProductPayload("Dữ liệu đơn hàng không hợp lệ.")
+    orders: list[OrderSummarySnapshot] = []
+    for entry in payload["items"]:
+        if isinstance(entry, dict):
+            parsed = _to_order_summary(entry)
+            if parsed is not None:
+                orders.append(parsed)
+        if len(orders) >= arguments.limit:
+            break
+    total = payload.get("totalItems")
+    total_orders = (
+        total if isinstance(total, int) and not isinstance(total, bool) and total >= 0 else 0
+    )
+    return OrderListData(
+        status_filter=arguments.status,
+        orders=orders,
+        total_orders=total_orders,
+        truncated=total_orders > len(orders),
+    )
+
+
+def register_shopping_action_tools(
+    registry: ToolRegistry, *, backend_client: httpx.AsyncClient | None = None
+) -> ToolRegistry:
+    """Register voucher evaluation and confirmation-gated shopping action proposals."""
+
+    async def find_best_voucher(arguments: FindBestVoucherArgs) -> BestVoucherData:
+        if arguments.vouchers:
+            return evaluate_vouchers(arguments)
+        if backend_client is None:
+            return BestVoucherData()
+        fetched = await _fetch_backend_vouchers(backend_client, REQUEST_AUTHORIZATION.get())
+        if not fetched:
+            return BestVoucherData()
+        return evaluate_vouchers(
+            FindBestVoucherArgs(cart_subtotal_vnd=arguments.cart_subtotal_vnd, vouchers=fetched)
+        )
+
+    async def preview_prices_with_vouchers(
+        arguments: PreviewPricesWithVouchersArgs,
+    ) -> VoucherPricePreviewData:
+        if arguments.vouchers is not None or backend_client is None:
+            return evaluate_voucher_prices(arguments)
+        fetched = await _fetch_backend_vouchers(backend_client, REQUEST_AUTHORIZATION.get())
+        return evaluate_voucher_prices(
+            PreviewPricesWithVouchersArgs(
+                items=arguments.items,
+                budget_vnd=arguments.budget_vnd,
+                vouchers=fetched,
+            )
+        )
+
+    async def get_my_cart(arguments: GetMyCartArgs) -> CartSnapshotData:
+        return await _fetch_backend_cart(
+            backend_client,
+            REQUEST_AUTHORIZATION.get(),
+            include_best_voucher=arguments.include_best_voucher,
+        )
+
+    async def get_my_orders(arguments: GetMyOrdersArgs) -> OrderListData:
+        return await _fetch_backend_orders(backend_client, REQUEST_AUTHORIZATION.get(), arguments)
+
+    async def propose_add_to_cart(arguments: ProposeAddToCartArgs) -> PendingActionData:
+        return PendingActionData(
+            action_type="ADD_TO_CART",
+            summary=f"Thêm {arguments.quantity}x {arguments.product_name} vào giỏ hàng",
+            payload={
+                "productVariantId": arguments.product_variant_id,
+                "quantity": arguments.quantity,
+            },
+        )
+
+    async def propose_apply_voucher(arguments: ProposeApplyVoucherArgs) -> PendingActionData:
+        entitlement_id = arguments.wallet_entitlement_id
+        label = arguments.code or f"#{arguments.wallet_entitlement_id}"
+        if (
+            entitlement_id is None
+            and arguments.code is not None
+            and backend_client is not None
+            and REQUEST_AUTHORIZATION.get()
+        ):
+            try:
+                vouchers = await _fetch_backend_vouchers(
+                    backend_client, REQUEST_AUTHORIZATION.get()
+                )
+            except ProductProviderUnavailable:
+                vouchers = []
+            code_upper = arguments.code.strip().upper()
+            for candidate in vouchers:
+                if (
+                    candidate.code.upper() == code_upper
+                    and candidate.wallet_entitlement_id is not None
+                ):
+                    entitlement_id = candidate.wallet_entitlement_id
+                    break
+        target: dict[str, Any] = (
+            {"walletEntitlementId": entitlement_id}
+            if entitlement_id is not None
+            else {"code": arguments.code}
+        )
+        return PendingActionData(
+            action_type="APPLY_VOUCHER",
+            summary=(
+                f"Áp dụng voucher {label} (giảm dự kiến {arguments.estimated_discount_vnd} VND)"
+            ),
+            payload=target,
+        )
+
+    async def propose_place_order(arguments: ProposePlaceOrderArgs) -> PendingActionData:
+        summary = (
+            f"Xác nhận đặt hàng (tổng dự kiến {arguments.estimated_total_vnd} VND) "
+            "và chuyển sang thanh toán"
+            if arguments.estimated_total_vnd is not None
+            else "Xác nhận đặt hàng và chuyển sang trang thanh toán"
+        )
+        return PendingActionData(
+            action_type="PLACE_ORDER",
+            summary=summary,
+            payload={
+                "addressId": arguments.address_id,
+                "paymentMethodId": arguments.payment_method_id,
+                "note": arguments.note,
+            },
+        )
+
+    registry.register(
+        Tool(
+            name="get_my_cart",
+            description=(
+                "Đọc giỏ hàng hiện tại của khách hàng đã đăng nhập từ Backend (danh sách sản phẩm, "
+                "tổng tiền các mục đã chọn, voucher đang áp dụng và tự động gợi ý voucher giảm "
+                "nhiều nhất nếu có)."
+            ),
+            arguments=GetMyCartArgs,
+            handler=get_my_cart,
+            source="backend",
+        )
+    )
+    registry.register(
+        Tool(
+            name="get_my_orders",
+            description=(
+                "Đọc tối đa 5 đơn hàng gần nhất của khách đã đăng nhập (mã đơn, trạng thái, tổng "
+                "thanh toán, voucher, sản phẩm tóm tắt); có thể lọc theo status. Chỉ đọc."
+            ),
+            arguments=GetMyOrdersArgs,
+            handler=get_my_orders,
+            source="backend",
+        )
+    )
+    registry.register(
+        Tool(
+            name="find_best_voucher",
+            description=(
+                "Tải voucher hiện có của khách hàng từ Backend (nếu không truyền danh sách) "
+                "và tính toán mã giảm nhiều nhất theo tổng đơn hàng; không tự áp dụng."
+            ),
+            arguments=FindBestVoucherArgs,
+            handler=find_best_voucher,
+            source="backend",
+        )
+    )
+    registry.register(
+        Tool(
+            name="preview_prices_with_vouchers",
+            description=(
+                "Tính giá dự kiến sau khi áp voucher tốt nhất từ Backend cho tối đa 5 sản phẩm "
+                "ứng viên trong một lần gọi (kèm kiểm tra ngân sách budget_vnd nếu có); "
+                "không tự áp dụng voucher."
+            ),
+            arguments=PreviewPricesWithVouchersArgs,
+            handler=preview_prices_with_vouchers,
+            source="backend",
+        )
+    )
+    registry.register(
+        Tool(
+            name="propose_add_to_cart",
+            description=(
+                "Đề xuất thêm biến thể sản phẩm vào giỏ hàng; luôn yêu cầu người dùng bấm xác nhận."
+            ),
+            arguments=ProposeAddToCartArgs,
+            handler=propose_add_to_cart,
+            source="backend",
+        )
+    )
+    registry.register(
+        Tool(
+            name="propose_apply_voucher",
+            description=(
+                "Đề xuất áp dụng voucher tốt nhất vào giỏ hàng; "
+                "luôn yêu cầu người dùng bấm xác nhận."
+            ),
+            arguments=ProposeApplyVoucherArgs,
+            handler=propose_apply_voucher,
+            source="backend",
+        )
+    )
+    registry.register(
+        Tool(
+            name="propose_place_order",
+            description=(
+                "Đề xuất đặt hàng và chuyển sang bước thanh toán; không tự thanh toán ngầm."
+            ),
+            arguments=ProposePlaceOrderArgs,
+            handler=propose_place_order,
+            source="backend",
+        )
+    )
+    return registry

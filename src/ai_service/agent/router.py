@@ -15,6 +15,7 @@ from ai_service.agent.schemas import (
     ChatValidationErrorResponse,
 )
 from ai_service.agent.service import chat
+from ai_service.agent.tools.shopping_actions import REQUEST_AUTHORIZATION
 from ai_service.integrations.llm.exceptions import LLMResponseError
 
 router = APIRouter(tags=["agent"])
@@ -30,8 +31,20 @@ router = APIRouter(tags=["agent"])
         500: {"model": ChatErrorResponse},
     },
 )
+@router.post(
+    "/assistant/chat",
+    response_model=ChatResponse,
+    include_in_schema=False,
+    responses={
+        422: {"model": ChatErrorResponse | ChatValidationErrorResponse},
+        502: {"model": ChatErrorResponse},
+        503: {"model": ChatErrorResponse},
+        500: {"model": ChatErrorResponse},
+    },
+)
 async def chat_message(payload: ChatRequest, request: Request) -> ChatResponse:
     """Complete one turn using the application-owned shopping agent."""
+    auth_token = REQUEST_AUTHORIZATION.set(request.headers.get("Authorization"))
     try:
         return await chat(payload, request.app.state.shopping_agent)
     except AgentInputError:
@@ -52,3 +65,5 @@ async def chat_message(payload: ChatRequest, request: Request) -> ChatResponse:
         ) from None
     except Exception:
         raise HTTPException(status_code=500, detail="Shopping assistance failed") from None
+    finally:
+        REQUEST_AUTHORIZATION.reset(auth_token)

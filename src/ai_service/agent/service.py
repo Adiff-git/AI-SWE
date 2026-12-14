@@ -1,12 +1,55 @@
 """Map stateless chat input and request-local agent evidence to HTTP DTOs."""
 
+import re
 from collections.abc import Sequence
 
 from ai_service.agent.conversation import AgentTurn
 from ai_service.agent.exceptions import AgentReplyError
 from ai_service.agent.orchestrator import ShoppingAgent
-from ai_service.agent.schemas import ChatRequest, ChatResponse
-from ai_service.agent.tools.schemas import ProductDetailsData, ProductSearchData, ToolResult
+from ai_service.agent.schemas import ChatRequest, ChatResponse, PendingAction
+from ai_service.agent.tools.schemas import (
+    PendingActionData,
+    ProductDetailsData,
+    ProductSearchData,
+    ToolResult,
+)
+
+MAX_QUICK_REPLIES = 4
+MAX_QUICK_REPLY_CHARS = 80
+_QUICK_REPLY_LINE_RE = re.compile(
+    r"(?:^|(?<=[.?!…])\s+)(?:[-*]\s*)?(?:\*\*)?"
+    r"(?:gợi ý chọn nhanh|lựa chọn nhanh)(?:\*\*)?\s*:\s*(.+)$"
+    r"|(?:^|\s+)\[\[?\s*QUICK_REPLIES\s*:\s*(.+?)\s*\]?\]$",
+    re.IGNORECASE,
+)
+
+
+def extract_quick_replies(answer: str) -> list[str]:
+    """Extract up to 4 concise quick-reply options from the trailing suggestion line."""
+    for raw_line in reversed(answer.splitlines()):
+        line = raw_line.strip()
+        if not line:
+            continue
+        match = _QUICK_REPLY_LINE_RE.search(line)
+        if not match:
+            break
+        payload = match.group(1) or match.group(2) or ""
+        options: list[str] = []
+        seen: set[str] = set()
+        for part in payload.split("|"):
+            cleaned = part.strip().strip("[]").strip("\"'“”").strip()
+            if cleaned.startswith("**") and cleaned.endswith("**") and len(cleaned) > 4:
+                cleaned = cleaned[2:-2].strip()
+            if not cleaned or len(cleaned) > MAX_QUICK_REPLY_CHARS:
+                continue
+            key = cleaned.lower()
+            if key not in seen:
+                seen.add(key)
+                options.append(cleaned)
+            if len(options) >= MAX_QUICK_REPLIES:
+                break
+        return options
+    return []
 
 
 def _answer_mentions_product(answer_lower: str, product_id: str, name: str) -> bool:
@@ -90,6 +133,21 @@ async def chat(request: ChatRequest, agent: ShoppingAgent) -> ChatResponse:
             continue
         for product in products:
             product_ids[product.product_id] = None
+    pending_actions: list[PendingAction] = []
+    for evidence in result.catalog_evidence:
+        if (
+            evidence.status == "ok"
+            and isinstance(evidence.data, PendingActionData)
+            and len(pending_actions) < 3
+        ):
+            pending_actions.append(
+                PendingAction(
+                    action_type=evidence.data.action_type,
+                    requires_confirmation=True,
+                    summary=evidence.data.summary,
+                    payload=evidence.data.payload,
+                )
+            )
     return ChatResponse(
         answer=result.answer,
         session_id=result.session_id,
@@ -98,4 +156,6 @@ async def chat(request: ChatRequest, agent: ShoppingAgent) -> ChatResponse:
         recommended_product_ids=select_recommended_product_ids(
             result.answer, result.catalog_evidence
         ),
+        pending_actions=pending_actions,
+        quick_replies=extract_quick_replies(result.answer),
     )

@@ -273,6 +273,8 @@ def test_complete_shopping_consultation(pipeline: Pipeline, scenario: str) -> No
         "catalog_verified": verified,
         "product_ids": expected_ids,
         "recommended_product_ids": expected_ids[:3],
+        "pending_actions": [],
+        "quick_replies": [],
     }
     assert PRIVATE not in response.text
     assert len(pipeline.results) == len(pipeline.turns) == 1
@@ -316,6 +318,13 @@ def test_complete_shopping_consultation(pipeline: Pipeline, scenario: str) -> No
             "get_product_details",
             "list_categories",
             "get_product_reviews",
+            "get_my_cart",
+            "get_my_orders",
+            "find_best_voucher",
+            "preview_prices_with_vouchers",
+            "propose_add_to_cart",
+            "propose_apply_voucher",
+            "propose_place_order",
         ]
     tool_messages = [message for message in final["messages"] if message["role"] == "tool"]
     assert [message["tool_call_id"] for message in tool_messages] == [
@@ -380,6 +389,8 @@ def test_complete_shopping_consultation(pipeline: Pipeline, scenario: str) -> No
         "catalog_verified": False,
         "product_ids": [],
         "recommended_product_ids": [],
+        "pending_actions": [],
+        "quick_replies": [],
     }
     assert pipeline.turns[-1].history == ()
     assert pipeline.results[-1].catalog_evidence == ()

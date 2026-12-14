@@ -82,6 +82,8 @@ def test_chat_uses_application_agent(
         "catalog_verified": False,
         "product_ids": [],
         "recommended_product_ids": [],
+        "pending_actions": [],
+        "quick_replies": [],
     }
     assert len(agent.turns) == 1
     assert agent.turns[0] == AgentTurn.model_validate(
@@ -123,6 +125,8 @@ def test_chat_openapi_contract(client: TestClient) -> None:
         "catalog_verified",
         "product_ids",
         "recommended_product_ids",
+        "pending_actions",
+        "quick_replies",
     }
     assert properties["answer"]["type"] == "string"
     assert properties["session_id"]["anyOf"] == [{"type": "string"}, {"type": "null"}]

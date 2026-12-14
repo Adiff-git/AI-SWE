@@ -542,6 +542,10 @@ class BackendProductProvider:
                 Decimal(summary.averageRating) if summary.averageRating is not None else None
             ),
             rating_distribution=summary.ratingDistribution,
+            sampled_review_count=len(reviews),
+            verified_purchase_count=sum(1 for item in reviews if item.verified_purchase),
+            positive_sample_count=sum(1 for item in reviews if item.rating >= 4),
+            critical_sample_count=sum(1 for item in reviews if item.rating <= 3),
             reviews=reviews,
             reviews_truncated=page.totalElements > len(reviews),
         )

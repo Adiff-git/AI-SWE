@@ -1083,3 +1083,17 @@ def test_voucher_gap_optimizer_and_cart_health_warnings() -> None:
         assert any("MINIMUM_SUBTOTAL_NOT_MET" in w for w in data.cart_warnings)
 
     asyncio.run(_run())
+
+
+def test_extract_quick_replies_supports_inline_suffix_after_question() -> None:
+    from ai_service.agent.service import extract_quick_replies
+
+    inline = (
+        "Bạn muốn tôi hỗ trợ thêm điều gì không? "
+        "Gợi ý chọn nhanh: Tìm sạc 8 cổng khác | Mua chuột Logitech | Kiểm tra voucher"
+    )
+    assert extract_quick_replies(inline) == [
+        "Tìm sạc 8 cổng khác",
+        "Mua chuột Logitech",
+        "Kiểm tra voucher",
+    ]

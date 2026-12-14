@@ -17,8 +17,9 @@ from ai_service.agent.tools.schemas import (
 MAX_QUICK_REPLIES = 4
 MAX_QUICK_REPLY_CHARS = 80
 _QUICK_REPLY_LINE_RE = re.compile(
-    r"^(?:[-*]\s*)?(?:\*\*)?(?:gợi ý chọn nhanh|lựa chọn nhanh)(?:\*\*)?\s*:\s*(.+)$"
-    r"|^\[\[?\s*QUICK_REPLIES\s*:\s*(.+?)\s*\]?\]$",
+    r"(?:^|(?<=[.?!…])\s+)(?:[-*]\s*)?(?:\*\*)?"
+    r"(?:gợi ý chọn nhanh|lựa chọn nhanh)(?:\*\*)?\s*:\s*(.+)$"
+    r"|(?:^|\s+)\[\[?\s*QUICK_REPLIES\s*:\s*(.+?)\s*\]?\]$",
     re.IGNORECASE,
 )
 
@@ -29,7 +30,7 @@ def extract_quick_replies(answer: str) -> list[str]:
         line = raw_line.strip()
         if not line:
             continue
-        match = _QUICK_REPLY_LINE_RE.match(line)
+        match = _QUICK_REPLY_LINE_RE.search(line)
         if not match:
             break
         payload = match.group(1) or match.group(2) or ""

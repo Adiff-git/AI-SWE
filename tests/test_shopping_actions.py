@@ -939,3 +939,147 @@ def test_get_my_cart_truncates_large_carts_and_handles_auth_arg_and_backend_erro
                 REQUEST_AUTHORIZATION.reset(tok)
 
     asyncio.run(_run())
+
+
+def test_voucher_gap_optimizer_and_cart_health_warnings() -> None:
+    import httpx
+
+    from ai_service.agent.tools.shopping_actions import REQUEST_AUTHORIZATION
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/me/cart":
+            return httpx.Response(
+                200,
+                json={
+                    "items": [
+                        {
+                            "id": 1,
+                            "productId": "11111111-1111-4111-8111-111111111111",
+                            "variantId": "22222222-2222-4222-8222-222222222222",
+                            "productName": "ASUS Vivobook 15",
+                            "sku": "VIVO-15",
+                            "options": {"ram": "16GB"},
+                            "unitPrice": {"amount": 14200000, "currency": "VND"},
+                            "quantity": 1,
+                            "selected": True,
+                            "purchasable": True,
+                            "availabilityReason": None,
+                            "subtotal": {"amount": 14200000, "currency": "VND"},
+                            "availability": {"availableQuantity": 2, "status": "IN_STOCK"},
+                        },
+                        {
+                            "id": 2,
+                            "productId": "33333333-3333-4333-8333-333333333333",
+                            "variantId": "44444444-4444-4444-8444-444444444444",
+                            "productName": "Logitech MX Master 3S",
+                            "sku": "MX-BLK",
+                            "options": {"color": "Black"},
+                            "unitPrice": {"amount": 2200000, "currency": "VND"},
+                            "quantity": 1,
+                            "selected": True,
+                            "purchasable": False,
+                            "availabilityReason": "PRODUCT_UNAVAILABLE",
+                            "subtotal": None,
+                            "availability": {"availableQuantity": 0, "status": "OUT_OF_STOCK"},
+                        },
+                        {
+                            "id": 3,
+                            "productId": "55555555-5555-4555-8555-555555555555",
+                            "variantId": "66666666-6666-4666-8666-666666666666",
+                            "productName": "Anker USB-C Cable",
+                            "sku": "ANK-C",
+                            "options": {},
+                            "unitPrice": {"amount": 250000, "currency": "VND"},
+                            "quantity": 4,
+                            "selected": True,
+                            "purchasable": False,
+                            "availabilityReason": "INSUFFICIENT_STOCK",
+                            "subtotal": None,
+                            "availability": {"availableQuantity": 1, "status": "IN_STOCK"},
+                        },
+                    ],
+                    "totalItemCount": 3,
+                    "selectedItemCount": 3,
+                    "selectedTotalQuantity": 6,
+                    "selectedSubtotal": {"amount": 14200000, "currency": "VND"},
+                    "finalTotal": {"amount": 14200000, "currency": "VND"},
+                    "voucherDiscount": {"amount": 0, "currency": "VND"},
+                    "voucher": None,
+                    "voucherSelectionClearedReason": "MINIMUM_SUBTOTAL_NOT_MET",
+                },
+            )
+        if request.url.path == "/api/me/vouchers":
+            return httpx.Response(
+                200,
+                json={
+                    "items": [
+                        {
+                            "walletEntitlementId": 10,
+                            "code": "NOW500K",
+                            "discountType": "FIXED_AMOUNT",
+                            "discountValue": 500000,
+                            "minimumSubtotal": {"amount": 10000000, "currency": "VND"},
+                            "enabled": True,
+                        },
+                        {
+                            "walletEntitlementId": 20,
+                            "code": "GIAM2TR",
+                            "discountType": "FIXED_AMOUNT",
+                            "discountValue": 2000000,
+                            "minimumSubtotal": {"amount": 15000000, "currency": "VND"},
+                            "enabled": True,
+                        },
+                        {
+                            "walletEntitlementId": 21,
+                            "code": "WORSE400K",
+                            "discountType": "FIXED_AMOUNT",
+                            "discountValue": 400000,
+                            "minimumSubtotal": {"amount": 16000000, "currency": "VND"},
+                            "enabled": True,
+                        },
+                        {
+                            "walletEntitlementId": 22,
+                            "code": "VIP3TR",
+                            "discountType": "FIXED_AMOUNT",
+                            "discountValue": 3000000,
+                            "minimumSubtotal": {"amount": 20000000, "currency": "VND"},
+                            "enabled": True,
+                        },
+                    ]
+                },
+            )
+        return httpx.Response(404)
+
+    async def _run() -> None:
+        async with httpx.AsyncClient(
+            base_url="http://backend.test", transport=httpx.MockTransport(handler)
+        ) as client:
+            registry = register_shopping_action_tools(ToolRegistry(), backend_client=client)
+            tok = REQUEST_AUTHORIZATION.set("Bearer health-jwt")
+            try:
+                res = await registry.execute(
+                    ToolCall(id="hc1", function=ToolFunction(name="get_my_cart", arguments="{}"))
+                )
+            finally:
+                REQUEST_AUTHORIZATION.reset(tok)
+
+        assert res.status == "ok" and res.data is not None
+        data = res.data
+        assert data.items[0].low_stock is True
+        assert data.items[0].available_quantity == 2
+        assert data.items[1].low_stock is False
+        assert data.recommended_voucher_code == "NOW500K"
+        assert data.recommended_discount_vnd == Decimal("500000")
+        assert [
+            (h.code, h.missing_amount_vnd, h.extra_savings_vnd) for h in data.next_tier_vouchers
+        ] == [
+            ("GIAM2TR", Decimal("800000"), Decimal("1500000")),
+            ("VIP3TR", Decimal("5800000"), Decimal("2500000")),
+        ]
+        assert len(data.cart_warnings) == 4
+        assert any("sắp hết hàng (chỉ còn 2" in w for w in data.cart_warnings)
+        assert any("PRODUCT_UNAVAILABLE" in w for w in data.cart_warnings)
+        assert any("chọn 4 nhưng kho chỉ còn 1" in w for w in data.cart_warnings)
+        assert any("MINIMUM_SUBTOTAL_NOT_MET" in w for w in data.cart_warnings)
+
+    asyncio.run(_run())

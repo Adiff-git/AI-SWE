@@ -36,12 +36,15 @@ from ai_service.agent.tools.schemas import (
     VoucherCandidate,
     VoucherEvaluationItem,
     VoucherPricePreviewData,
+    VoucherUpgradeHint,
 )
 from ai_service.integrations.backend_client import BackendResponseTooLarge, read_backend_response
 
 REQUEST_AUTHORIZATION: ContextVar[str | None] = ContextVar("request_authorization", default=None)
 _CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]+")
 MAX_CART_SNAPSHOT_ITEMS = 10
+MAX_CART_WARNINGS = 6
+LOW_STOCK_THRESHOLD = 3
 
 
 def _safe_short_text(raw: Any, *, max_len: int = 200) -> str | None:
@@ -201,11 +204,41 @@ def _compute_discount(
     return True, discount, None
 
 
+def _compute_upgrade_hints(
+    subtotal: Decimal,
+    vouchers: list[VoucherCandidate],
+    *,
+    baseline_discount: Decimal,
+) -> list[VoucherUpgradeHint]:
+    hints: list[VoucherUpgradeHint] = []
+    for voucher in vouchers:
+        if not voucher.active or voucher.expired or voucher.min_order_vnd <= subtotal:
+            continue
+        eligible_at_min, potential_discount, _ = _compute_discount(voucher.min_order_vnd, voucher)
+        if not eligible_at_min or potential_discount <= baseline_discount:
+            continue
+        missing = voucher.min_order_vnd - subtotal
+        extra = potential_discount - baseline_discount
+        hints.append(
+            VoucherUpgradeHint(
+                code=voucher.code,
+                wallet_entitlement_id=voucher.wallet_entitlement_id,
+                min_order_vnd=voucher.min_order_vnd,
+                missing_amount_vnd=missing,
+                potential_discount_vnd=potential_discount,
+                extra_savings_vnd=extra,
+            )
+        )
+    hints.sort(key=lambda item: (item.missing_amount_vnd, -item.extra_savings_vnd))
+    return hints[:2]
+
+
 def evaluate_vouchers(arguments: FindBestVoucherArgs) -> BestVoucherData:
     """Evaluate voucher candidates and return the highest-discount eligible voucher."""
+    vouchers = arguments.vouchers or []
     evaluations: list[VoucherEvaluationItem] = []
     best: VoucherEvaluationItem | None = None
-    for voucher in arguments.vouchers or []:
+    for voucher in vouchers:
         eligible, discount, reason = _compute_discount(arguments.cart_subtotal_vnd, voucher)
         item = VoucherEvaluationItem(
             code=voucher.code,
@@ -218,11 +251,18 @@ def evaluate_vouchers(arguments: FindBestVoucherArgs) -> BestVoucherData:
         if eligible and (best is None or item.discount_vnd > best.discount_vnd):
             best = item
 
+    best_discount = best.discount_vnd if best else Decimal(0)
+    next_tier = _compute_upgrade_hints(
+        arguments.cart_subtotal_vnd,
+        vouchers,
+        baseline_discount=best_discount,
+    )
     return BestVoucherData(
         best_code=best.code if best else None,
         best_wallet_entitlement_id=best.wallet_entitlement_id if best else None,
-        max_discount_vnd=best.discount_vnd if best else Decimal(0),
+        max_discount_vnd=best_discount,
         evaluations=evaluations,
+        next_tier_vouchers=next_tier,
     )
 
 
@@ -288,6 +328,22 @@ def _to_cart_item_snapshot(item: dict[str, Any]) -> CartItemSnapshot | None:
         if isinstance(raw_avail, dict)
         else None
     )
+    raw_avail_qty = raw_avail.get("availableQuantity") if isinstance(raw_avail, dict) else None
+    avail_qty = (
+        raw_avail_qty
+        if isinstance(raw_avail_qty, int)
+        and not isinstance(raw_avail_qty, bool)
+        and raw_avail_qty >= 0
+        else None
+    )
+    purchasable = bool(item.get("purchasable", True))
+    avail_reason = _safe_short_text(item.get("availabilityReason"), max_len=200)
+    low_stock = bool(
+        purchasable
+        and avail_status != "OUT_OF_STOCK"
+        and avail_qty is not None
+        and 0 < avail_qty <= LOW_STOCK_THRESHOLD
+    )
     unit_price = _money_amount(item.get("unitPrice"), default=None)
     subtotal = _money_amount(item.get("subtotal"), default=None)
     return CartItemSnapshot(
@@ -299,12 +355,37 @@ def _to_cart_item_snapshot(item: dict[str, Any]) -> CartItemSnapshot | None:
         options=options,
         quantity=quantity,
         selected=bool(item.get("selected", True)),
-        purchasable=bool(item.get("purchasable", True)),
+        purchasable=purchasable,
         unit_price_vnd=unit_price if unit_price is not None and unit_price >= 0 else None,
         subtotal_vnd=subtotal if subtotal is not None and subtotal >= 0 else None,
+        available_quantity=avail_qty,
+        low_stock=low_stock,
         availability_status=avail_status,
-        availability_reason=_safe_short_text(item.get("availabilityReason"), max_len=200),
+        availability_reason=avail_reason,
     )
+
+
+def _build_cart_item_warning(item: CartItemSnapshot) -> str | None:
+    short_name = item.product_name[:90]
+    if (
+        not item.purchasable
+        or item.availability_status == "OUT_OF_STOCK"
+        or item.availability_reason is not None
+    ):
+        if (
+            item.availability_reason == "INSUFFICIENT_STOCK"
+            and item.available_quantity is not None
+            and item.available_quantity > 0
+        ):
+            return (
+                f"{short_name}: chọn {item.quantity} nhưng kho chỉ còn "
+                f"{item.available_quantity} (INSUFFICIENT_STOCK)"
+            )
+        reason_label = item.availability_reason or item.availability_status or "OUT_OF_STOCK"
+        return f"{short_name}: hiện không thể mua ({reason_label})"
+    if item.low_stock and item.available_quantity is not None:
+        return f"{short_name}: sắp hết hàng (chỉ còn {item.available_quantity} sản phẩm)"
+    return None
 
 
 async def _fetch_backend_cart(
@@ -351,6 +432,7 @@ async def _fetch_backend_cart(
         raise InvalidProductPayload("Danh sách sản phẩm trong giỏ hàng không hợp lệ.")
 
     items: list[CartItemSnapshot] = []
+    warnings: list[str] = []
     items_truncated = False
     for entry in raw_items:
         if not isinstance(entry, dict):
@@ -358,10 +440,18 @@ async def _fetch_backend_cart(
         parsed_item = _to_cart_item_snapshot(entry)
         if parsed_item is None:
             continue
-        if len(items) >= MAX_CART_SNAPSHOT_ITEMS:
+        if len(warnings) < MAX_CART_WARNINGS:
+            item_warning = _build_cart_item_warning(parsed_item)
+            if item_warning is not None:
+                warnings.append(item_warning[:200])
+        if len(items) < MAX_CART_SNAPSHOT_ITEMS:
+            items.append(parsed_item)
+        else:
             items_truncated = True
-            break
-        items.append(parsed_item)
+
+    cleared_reason = _safe_short_text(payload.get("voucherSelectionClearedReason"), max_len=140)
+    if cleared_reason is not None and len(warnings) < MAX_CART_WARNINGS:
+        warnings.append(f"Voucher trước đó đã tự động gỡ khỏi giỏ ({cleared_reason})"[:200])
 
     selected_subtotal = _money_amount(payload.get("selectedSubtotal"), default=Decimal(0))
     if selected_subtotal is None or selected_subtotal < 0:
@@ -390,6 +480,7 @@ async def _fetch_backend_cart(
     rec_entitlement_id: int | None = applied_entitlement_id
     rec_discount: Decimal = voucher_discount
     est_total: Decimal = final_total
+    next_tier: list[VoucherUpgradeHint] = []
 
     if include_best_voucher and selected_subtotal > 0:
         try:
@@ -405,6 +496,11 @@ async def _fetch_backend_cart(
                 rec_entitlement_id = best.best_wallet_entitlement_id
                 rec_discount = best.max_discount_vnd
                 est_total = max(Decimal(0), selected_subtotal - rec_discount)
+            next_tier = _compute_upgrade_hints(
+                selected_subtotal,
+                vouchers,
+                baseline_discount=rec_discount,
+            )
 
     def _nonneg_int(val: Any, fallback: int) -> int:
         if isinstance(val, int) and not isinstance(val, bool) and val >= 0:
@@ -427,13 +523,13 @@ async def _fetch_backend_cart(
         applied_wallet_entitlement_id=applied_entitlement_id,
         voucher_discount_vnd=voucher_discount,
         final_total_vnd=final_total,
-        voucher_cleared_reason=_safe_short_text(
-            payload.get("voucherSelectionClearedReason"), max_len=200
-        ),
+        voucher_cleared_reason=cleared_reason,
         recommended_voucher_code=rec_code,
         recommended_wallet_entitlement_id=rec_entitlement_id,
         recommended_discount_vnd=rec_discount,
         estimated_total_after_best_voucher_vnd=est_total,
+        next_tier_vouchers=next_tier,
+        cart_warnings=warnings,
     )
 
 

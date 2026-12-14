@@ -298,6 +298,17 @@ class VoucherEvaluationItem(BaseModel):
     reason: ShortText | None = None
 
 
+class VoucherUpgradeHint(BaseModel):
+    model_config = ConfigDict(strict=True, extra="ignore", frozen=True)
+
+    code: ShortText
+    wallet_entitlement_id: int | None = None
+    min_order_vnd: Money = Field(ge=0, allow_inf_nan=False)
+    missing_amount_vnd: Money = Field(gt=0, allow_inf_nan=False)
+    potential_discount_vnd: Money = Field(gt=0, allow_inf_nan=False)
+    extra_savings_vnd: Money = Field(gt=0, allow_inf_nan=False)
+
+
 class BestVoucherData(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
 
@@ -305,6 +316,7 @@ class BestVoucherData(BaseModel):
     best_wallet_entitlement_id: int | None = None
     max_discount_vnd: Money = Field(default=Decimal(0), ge=0, allow_inf_nan=False)
     evaluations: list[VoucherEvaluationItem] = Field(default_factory=list, max_length=20)
+    next_tier_vouchers: list[VoucherUpgradeHint] = Field(default_factory=list, max_length=2)
 
 
 class VoucherPricePreviewTarget(BaseModel):
@@ -366,6 +378,8 @@ class CartItemSnapshot(BaseModel):
     purchasable: bool = True
     unit_price_vnd: Money | None = Field(default=None, ge=0, allow_inf_nan=False)
     subtotal_vnd: Money | None = Field(default=None, ge=0, allow_inf_nan=False)
+    available_quantity: int | None = Field(default=None, ge=0)
+    low_stock: bool = False
     availability_status: ShortText | None = None
     availability_reason: ShortText | None = None
 
@@ -390,6 +404,8 @@ class CartSnapshotData(BaseModel):
     estimated_total_after_best_voucher_vnd: Money = Field(
         default=Decimal(0), ge=0, allow_inf_nan=False
     )
+    next_tier_vouchers: list[VoucherUpgradeHint] = Field(default_factory=list, max_length=2)
+    cart_warnings: list[ShortText] = Field(default_factory=list, max_length=6)
 
 
 type OrderStatus = Literal["PENDING", "CONFIRMED", "SHIPPING", "COMPLETED", "CANCELLED", "FAILED"]

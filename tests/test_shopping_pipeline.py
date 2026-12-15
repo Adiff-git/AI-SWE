@@ -325,6 +325,7 @@ def test_complete_shopping_consultation(pipeline: Pipeline, scenario: str) -> No
             "propose_add_to_cart",
             "propose_apply_voucher",
             "propose_place_order",
+            "propose_express_checkout",
         ]
     tool_messages = [message for message in final["messages"] if message["role"] == "tool"]
     assert [message["tool_call_id"] for message in tool_messages] == [

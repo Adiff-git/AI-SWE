@@ -21,6 +21,7 @@ from ai_service.agent.tools.schemas import (
     BestVoucherData,
     CartItemSnapshot,
     CartSnapshotData,
+    ExpressCheckoutProposalData,
     FindBestVoucherArgs,
     GetMyCartArgs,
     GetMyOrdersArgs,
@@ -32,6 +33,7 @@ from ai_service.agent.tools.schemas import (
     ProductVoucherPriceItem,
     ProposeAddToCartArgs,
     ProposeApplyVoucherArgs,
+    ProposeExpressCheckoutArgs,
     ProposePlaceOrderArgs,
     VoucherCandidate,
     VoucherEvaluationItem,
@@ -739,6 +741,102 @@ def register_shopping_action_tools(
             },
         )
 
+    async def propose_express_checkout(
+        arguments: ProposeExpressCheckoutArgs,
+    ) -> ExpressCheckoutProposalData:
+        subtotal = arguments.unit_price_vnd * Decimal(arguments.quantity)
+        actions: list[PendingActionData] = [
+            PendingActionData(
+                action_type="ADD_TO_CART",
+                summary=f"Thêm {arguments.quantity}x {arguments.product_name} vào giỏ hàng",
+                payload={
+                    "productVariantId": arguments.product_variant_id,
+                    "quantity": arguments.quantity,
+                },
+            )
+        ]
+
+        chosen_code: str | None = arguments.voucher_code
+        chosen_ent_id: int | None = arguments.wallet_entitlement_id
+        discount = Decimal(0)
+
+        vouchers: list[VoucherCandidate] = []
+        if backend_client is not None and REQUEST_AUTHORIZATION.get():
+            try:
+                vouchers = await _fetch_backend_vouchers(
+                    backend_client, REQUEST_AUTHORIZATION.get()
+                )
+            except ProductProviderUnavailable:
+                vouchers = []
+
+        if vouchers:
+            matched_specific = False
+            if chosen_ent_id is not None or chosen_code is not None:
+                code_upper = chosen_code.strip().upper() if chosen_code else None
+                for candidate in vouchers:
+                    if (
+                        chosen_ent_id is not None
+                        and candidate.wallet_entitlement_id == chosen_ent_id
+                    ) or (code_upper is not None and candidate.code.upper() == code_upper):
+                        eligible, cand_discount, _ = _compute_discount(subtotal, candidate)
+                        if eligible and cand_discount > 0:
+                            chosen_code = candidate.code
+                            chosen_ent_id = candidate.wallet_entitlement_id
+                            discount = cand_discount
+                            matched_specific = True
+                        break
+            if not matched_specific:
+                best = evaluate_vouchers(
+                    FindBestVoucherArgs(cart_subtotal_vnd=subtotal, vouchers=vouchers)
+                )
+                if best.max_discount_vnd > 0:
+                    chosen_code = best.best_code
+                    chosen_ent_id = best.best_wallet_entitlement_id
+                    discount = best.max_discount_vnd
+
+        if discount > 0 or (
+            not vouchers and (chosen_ent_id is not None or chosen_code is not None)
+        ):
+            label = chosen_code or f"#{chosen_ent_id}"
+            voucher_payload: dict[str, Any] = (
+                {"walletEntitlementId": chosen_ent_id}
+                if chosen_ent_id is not None
+                else {"code": chosen_code}
+            )
+            actions.append(
+                PendingActionData(
+                    action_type="APPLY_VOUCHER",
+                    summary=f"Áp dụng voucher {label} (giảm dự kiến {discount} VND)",
+                    payload=voucher_payload,
+                )
+            )
+        else:
+            chosen_code = None
+            chosen_ent_id = None
+
+        est_total = max(Decimal(0), subtotal - discount)
+        actions.append(
+            PendingActionData(
+                action_type="PLACE_ORDER",
+                summary=(
+                    f"Xác nhận đặt hàng (tổng dự kiến {est_total} VND) và chuyển sang thanh toán"
+                ),
+                payload={
+                    "addressId": arguments.address_id,
+                    "paymentMethodId": arguments.payment_method_id,
+                    "note": arguments.note,
+                },
+            )
+        )
+        return ExpressCheckoutProposalData(
+            subtotal_vnd=subtotal,
+            best_voucher_code=chosen_code,
+            best_wallet_entitlement_id=chosen_ent_id,
+            discount_vnd=discount,
+            estimated_total_vnd=est_total,
+            actions=actions,
+        )
+
     registry.register(
         Tool(
             name="get_my_cart",
@@ -820,6 +918,19 @@ def register_shopping_action_tools(
             ),
             arguments=ProposePlaceOrderArgs,
             handler=propose_place_order,
+            source="backend",
+        )
+    )
+    registry.register(
+        Tool(
+            name="propose_express_checkout",
+            description=(
+                "Mua nhanh trọn gói trong 1 lần gọi: đề xuất thêm biến thể sản phẩm vào giỏ, tự "
+                "động chọn và đề xuất áp voucher giảm nhiều nhất từ ví Backend (nếu đủ điều kiện), "
+                "và đề xuất chuyển sang trang thanh toán; tất cả đều yêu cầu người dùng xác nhận."
+            ),
+            arguments=ProposeExpressCheckoutArgs,
+            handler=propose_express_checkout,
             source="backend",
         )
     )

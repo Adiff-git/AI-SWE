@@ -1097,3 +1097,90 @@ def test_extract_quick_replies_supports_inline_suffix_after_question() -> None:
         "Mua chuột Logitech",
         "Kiểm tra voucher",
     ]
+
+
+def test_propose_express_checkout_bundles_add_voucher_and_order_in_one_call() -> None:
+    import httpx
+
+    from ai_service.agent.tools.shopping_actions import REQUEST_AUTHORIZATION
+
+    variant_id = "44444444-4444-4444-8444-444444444444"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/api/me/vouchers"
+        return httpx.Response(
+            200,
+            json={
+                "items": [
+                    {
+                        "walletEntitlementId": 66,
+                        "code": "EXPRESS1M",
+                        "discountType": "FIXED_AMOUNT",
+                        "discountValue": 1000000,
+                        "minimumSubtotal": {"amount": 5000000, "currency": "VND"},
+                        "enabled": True,
+                    }
+                ]
+            },
+        )
+
+    llm = ScriptedActionLLM(
+        ToolLLMResponse(
+            message=ToolAssistantMessage(
+                role="assistant",
+                tool_calls=[
+                    ToolCall(
+                        id="exp-1",
+                        function=ToolFunction(
+                            name="propose_express_checkout",
+                            arguments=json.dumps(
+                                {
+                                    "product_variant_id": variant_id,
+                                    "quantity": 1,
+                                    "product_name": "Acer Nitro 5",
+                                    "unit_price_vnd": "10000000",
+                                    "note": "Giao nhanh",
+                                }
+                            ),
+                        ),
+                    )
+                ],
+            ),
+            finish_reason="tool_calls",
+            model="mock",
+        ),
+        ToolLLMResponse(
+            message=ToolAssistantMessage(
+                role="assistant",
+                content="Đã chuẩn bị trọn gói mua nhanh Acer Nitro 5 còn 9,000,000 VND.",
+            ),
+            finish_reason="stop",
+            model="mock",
+        ),
+    )
+
+    async def _run() -> None:
+        async with httpx.AsyncClient(
+            base_url="http://backend.test", transport=httpx.MockTransport(handler)
+        ) as client:
+            registry = register_shopping_action_tools(ToolRegistry(), backend_client=client)
+            tok = REQUEST_AUTHORIZATION.set("Bearer express-jwt")
+            try:
+                res = await chat(
+                    ChatRequest(message="Mua luôn Acer Nitro 5 đến bước thanh toán giúp tôi"),
+                    ShoppingAgent(llm, tools=registry),
+                )
+            finally:
+                REQUEST_AUTHORIZATION.reset(tok)
+
+        assert res.catalog_verified is True
+        assert [a.action_type for a in res.pending_actions] == [
+            "ADD_TO_CART",
+            "APPLY_VOUCHER",
+            "PLACE_ORDER",
+        ]
+        assert res.pending_actions[0].payload == {"productVariantId": variant_id, "quantity": 1}
+        assert res.pending_actions[1].payload == {"walletEntitlementId": 66}
+        assert "9000000 VND" in res.pending_actions[2].summary
+
+    asyncio.run(_run())

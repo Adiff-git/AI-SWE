@@ -498,6 +498,31 @@ class PendingActionData(BaseModel):
     payload: dict[str, Any]
 
 
+class ProposeExpressCheckoutArgs(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+    product_variant_id: Identifier
+    quantity: int = Field(default=1, ge=1, le=999)
+    product_name: ShortText
+    unit_price_vnd: Money = Field(ge=0, le=Decimal("1e15"), allow_inf_nan=False)
+    voucher_code: ShortText | None = None
+    wallet_entitlement_id: int | None = Field(default=None, gt=0)
+    address_id: int | None = Field(default=None, gt=0)
+    payment_method_id: int | None = Field(default=None, gt=0)
+    note: ShortText | None = None
+
+
+class ExpressCheckoutProposalData(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+    subtotal_vnd: Money = Field(ge=0, allow_inf_nan=False)
+    best_voucher_code: ShortText | None = None
+    best_wallet_entitlement_id: int | None = None
+    discount_vnd: Money = Field(default=Decimal(0), ge=0, allow_inf_nan=False)
+    estimated_total_vnd: Money = Field(ge=0, allow_inf_nan=False)
+    actions: list[PendingActionData] = Field(min_length=2, max_length=3)
+
+
 type ToolData = (
     ProductSearchData
     | ProductDetailsData
@@ -508,6 +533,7 @@ type ToolData = (
     | CartSnapshotData
     | OrderListData
     | PendingActionData
+    | ExpressCheckoutProposalData
 )
 
 

@@ -679,9 +679,10 @@ def register_shopping_action_tools(
         return await _fetch_backend_orders(backend_client, REQUEST_AUTHORIZATION.get(), arguments)
 
     async def propose_add_to_cart(arguments: ProposeAddToCartArgs) -> PendingActionData:
+        short_name = arguments.product_name[:120]
         return PendingActionData(
             action_type="ADD_TO_CART",
-            summary=f"Thêm {arguments.quantity}x {arguments.product_name} vào giỏ hàng",
+            summary=f"Thêm {arguments.quantity}x {short_name} vào giỏ hàng",
             payload={
                 "productVariantId": arguments.product_variant_id,
                 "quantity": arguments.quantity,
@@ -745,10 +746,11 @@ def register_shopping_action_tools(
         arguments: ProposeExpressCheckoutArgs,
     ) -> ExpressCheckoutProposalData:
         subtotal = arguments.unit_price_vnd * Decimal(arguments.quantity)
+        short_name = arguments.product_name[:120]
         actions: list[PendingActionData] = [
             PendingActionData(
                 action_type="ADD_TO_CART",
-                summary=f"Thêm {arguments.quantity}x {arguments.product_name} vào giỏ hàng",
+                summary=f"Thêm {arguments.quantity}x {short_name} vào giỏ hàng",
                 payload={
                     "productVariantId": arguments.product_variant_id,
                     "quantity": arguments.quantity,
@@ -841,9 +843,9 @@ def register_shopping_action_tools(
         Tool(
             name="get_my_cart",
             description=(
-                "Đọc giỏ hàng hiện tại của khách hàng đã đăng nhập từ Backend (danh sách sản phẩm, "
-                "tổng tiền các mục đã chọn, voucher đang áp dụng và tự động gợi ý voucher giảm "
-                "nhiều nhất nếu có)."
+                "Đọc giỏ hàng hiện tại của khách hàng đã đăng nhập từ Backend (chỉ dùng khi khách "
+                "hỏi xem/kiểm tra giỏ hàng đang có sẵn; KHÔNG gọi khi khách muốn mua nhanh 1 sản "
+                "phẩm mới — hãy gọi propose_express_checkout)."
             ),
             arguments=GetMyCartArgs,
             handler=get_my_cart,

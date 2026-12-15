@@ -1,7 +1,8 @@
 """Map stateless chat input and request-local agent evidence to HTTP DTOs."""
 
+import json
 import re
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Sequence
 
 from ai_service.agent.conversation import AgentResult, AgentTurn
 from ai_service.agent.exceptions import AgentReplyError
@@ -169,3 +170,20 @@ async def chat(request: ChatRequest, agent: ShoppingAgent) -> ChatResponse:
         )
     )
     return build_chat_response(result)
+
+
+async def stream_chat_events(request: ChatRequest, agent: ShoppingAgent) -> AsyncIterator[str]:
+    """Yield RFC 8895 SSE frames (`delta` chunks followed by a final `done` ChatResponse)."""
+    turn = AgentTurn(
+        message=request.message,
+        session_id=request.session_id,
+        history=tuple(request.history),
+    )
+    async for item in agent.respond_stream(turn):
+        if isinstance(item, str):
+            if item:
+                payload = json.dumps({"delta": item}, ensure_ascii=False)
+                yield f"event: delta\ndata: {payload}\n\n"
+        else:
+            response = build_chat_response(item)
+            yield f"event: done\ndata: {response.model_dump_json()}\n\n"

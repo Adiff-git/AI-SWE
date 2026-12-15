@@ -71,7 +71,12 @@ async def bound_inference_body(request, call_next):
 
 @app.exception_handler(RequestValidationError)
 async def safe_validation_error(request, exc):
-    if request.url.path in ("/api/v1/chat", "/api/v1/assistant/chat"):
+    if request.url.path in (
+        "/api/v1/chat",
+        "/api/v1/assistant/chat",
+        "/api/v1/chat/stream",
+        "/api/v1/assistant/chat/stream",
+    ):
         # Preserve useful schema metadata without reflecting input, exception
         # context, parser messages, or caller-controlled unknown field names.
         allowed_locations = {"body", "message", "session_id", "history", "role", "content"}

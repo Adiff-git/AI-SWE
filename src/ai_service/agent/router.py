@@ -1,4 +1,8 @@
+import json
+from collections.abc import AsyncIterator
+
 from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import StreamingResponse
 
 from ai_service.agent.exceptions import (
     AgentCapabilityError,
@@ -14,11 +18,25 @@ from ai_service.agent.schemas import (
     ChatResponse,
     ChatValidationErrorResponse,
 )
-from ai_service.agent.service import chat
+from ai_service.agent.service import chat, stream_chat_events
 from ai_service.agent.tools.shopping_actions import REQUEST_AUTHORIZATION
 from ai_service.integrations.llm.exceptions import LLMResponseError
 
 router = APIRouter(tags=["agent"])
+
+
+def _map_agent_exception(exc: Exception) -> HTTPException:
+    if isinstance(exc, AgentInputError):
+        return HTTPException(status_code=422, detail="Invalid conversation input")
+    if isinstance(exc, AgentLLMError):
+        if isinstance(exc.__cause__ or exc.__context__, LLMResponseError):
+            return HTTPException(status_code=502, detail="Invalid shopping assistance response")
+        return HTTPException(status_code=503, detail="Shopping assistance unavailable")
+    if isinstance(exc, (AgentTimeoutError, AgentLimitError)):
+        return HTTPException(status_code=503, detail="Shopping assistance unavailable")
+    if isinstance(exc, (AgentReplyError, AgentCapabilityError)):
+        return HTTPException(status_code=502, detail="Invalid shopping assistance response")
+    return HTTPException(status_code=500, detail="Shopping assistance failed")
 
 
 @router.post(
@@ -47,23 +65,50 @@ async def chat_message(payload: ChatRequest, request: Request) -> ChatResponse:
     auth_token = REQUEST_AUTHORIZATION.set(request.headers.get("Authorization"))
     try:
         return await chat(payload, request.app.state.shopping_agent)
-    except AgentInputError:
-        raise HTTPException(status_code=422, detail="Invalid conversation input") from None
-    except AgentLLMError as exc:
-        # The unchanged orchestrator wraps LLM failures with `from None`, which
-        # hides the traceback chain but preserves the typed exception context.
-        if isinstance(exc.__cause__ or exc.__context__, LLMResponseError):
-            raise HTTPException(
-                status_code=502, detail="Invalid shopping assistance response"
-            ) from None
-        raise HTTPException(status_code=503, detail="Shopping assistance unavailable") from None
-    except (AgentTimeoutError, AgentLimitError):
-        raise HTTPException(status_code=503, detail="Shopping assistance unavailable") from None
-    except (AgentReplyError, AgentCapabilityError):
+    except Exception as exc:
+        raise _map_agent_exception(exc) from None
+    finally:
+        REQUEST_AUTHORIZATION.reset(auth_token)
+
+
+@router.post("/chat/stream", include_in_schema=False)
+@router.post("/assistant/chat/stream", include_in_schema=False)
+async def chat_message_stream(payload: ChatRequest, request: Request) -> StreamingResponse:
+    """Stream SSE `delta` chunks followed by a final `done` ChatResponse event."""
+    auth_header = request.headers.get("Authorization")
+    agent = request.app.state.shopping_agent
+    raw_stream = stream_chat_events(payload, agent)
+
+    init_token = REQUEST_AUTHORIZATION.set(auth_header)
+    try:
+        first_frame = await anext(raw_stream)
+    except StopAsyncIteration:
+        await raw_stream.aclose()
         raise HTTPException(
             status_code=502, detail="Invalid shopping assistance response"
         ) from None
-    except Exception:
-        raise HTTPException(status_code=500, detail="Shopping assistance failed") from None
+    except Exception as exc:
+        await raw_stream.aclose()
+        raise _map_agent_exception(exc) from None
     finally:
-        REQUEST_AUTHORIZATION.reset(auth_token)
+        REQUEST_AUTHORIZATION.reset(init_token)
+
+    async def event_generator() -> AsyncIterator[str]:
+        yield first_frame
+        stream_token = REQUEST_AUTHORIZATION.set(auth_header)
+        try:
+            async for frame in raw_stream:
+                yield frame
+        except Exception as exc:
+            mapped = _map_agent_exception(exc)
+            err_payload = json.dumps({"detail": mapped.detail}, ensure_ascii=False)
+            yield f"event: error\ndata: {err_payload}\n\n"
+        finally:
+            REQUEST_AUTHORIZATION.reset(stream_token)
+            await raw_stream.aclose()
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+    )

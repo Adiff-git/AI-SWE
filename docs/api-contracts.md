@@ -109,6 +109,13 @@ Backend-shaped `payload`; the AI never mutates cart/order/payment itself.
 `Gợi ý chọn nhanh: A | B | C` line for UI chips. Customer-scoped tools receive the
 caller's `Authorization` header forwarded by Backend.
 
+`POST /api/v1/chat/stream` (and `/api/v1/assistant/chat/stream`) accepts the same
+`ChatRequest` body and `Authorization` header and streams `text/event-stream` frames:
+progressive `event: delta` (`{"delta": "..."}`) chunks followed by a final
+`event: done` carrying the full validated `ChatResponse` JSON (or `event: error` if an
+upstream failure occurs mid-stream). Pre-flight validation/LLM failures preserve the
+same `422`/`502`/`503` JSON status codes as `POST /api/v1/chat`.
+
 SWE-68 adds internal read-only `search_products` and `get_product_details` tool
 definitions and a bounded tool-calling loop. These are not new HTTP routes.
 The no-provider default source is unavailable; test sources can be

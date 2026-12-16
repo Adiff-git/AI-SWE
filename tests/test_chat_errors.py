@@ -323,7 +323,7 @@ def test_tool_limits(chat_client: TestClient, monkeypatch: pytest.MonkeyPatch, l
     if limit == "batch":
         llm = ToolLLM(propose(*(tool_call("p1", index) for index in range(3))))
     elif limit == "rounds":
-        llm = ToolLLM(*(propose(tool_call("p1", index)) for index in range(3)))
+        llm = ToolLLM(*(propose(tool_call("p1", index)) for index in range(4)))
     else:
         # Two initially valid history messages fit the raw budget but their
         # JSON-escaped characters exceed the assembled tool-context budget.
@@ -341,7 +341,7 @@ def test_tool_limits(chat_client: TestClient, monkeypatch: pytest.MonkeyPatch, l
     response = chat_client.post("/api/v1/chat", json=payload)
     assert response.status_code == 503
     assert response.json() == {"detail": "Shopping assistance unavailable"}
-    assert len(catalog.calls) == (2 if limit == "rounds" else 0)
+    assert len(catalog.calls) == (3 if limit == "rounds" else 0)
 
 
 @pytest.mark.parametrize(

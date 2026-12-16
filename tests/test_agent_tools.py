@@ -108,7 +108,7 @@ def test_search_details_then_final_answer() -> None:
         )
     )
     assert provider.calls == ["search", "TEST-001"]
-    assert [choice for _, choice in llm.calls] == ["auto", "auto", "none"]
+    assert [choice for _, choice in llm.calls] == ["auto", "auto", "auto"]
     messages = llm.calls[-1][0]
     assert [m.role for m in messages] == [
         "system",
@@ -203,7 +203,7 @@ def test_total_round_and_call_bounds() -> None:
             propose(
                 *[call("search_products", '{"query":"laptop"}', f"call_{r}_{i}") for i in range(2)]
             )
-            for r in range(3)
+            for r in range(4)
         ]
     )
     with pytest.raises(AgentLimitError):
@@ -212,8 +212,8 @@ def test_total_round_and_call_bounds() -> None:
                 AgentTurn(message="Hi")
             )
         )
-    assert len(provider.calls) == 4
-    assert len(llm.calls) == 3
+    assert len(provider.calls) == 6
+    assert len(llm.calls) == 4
     assert llm.calls[-1][1] == "none"
 
 

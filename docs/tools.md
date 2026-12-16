@@ -79,8 +79,8 @@ when a provider returns multiple calls despite `parallel_tool_calls=false`.
 
 | Bound | Default |
 | --- | --- |
-| Tool rounds / total LLM turns | 2 / 3 |
-| Calls per assistant reply / total tool calls | 2 / 4 |
+| Tool rounds / total LLM turns | 3 / 4 |
+| Calls per assistant reply / total tool calls | 2 / 6 |
 | Individual tool timeout / overall agent deadline | 5 s / 30 s |
 | Arguments / structured result | 4 KiB / 8 KiB UTF-8 |
 | Search products / specifications per variant | 5 / 10 |

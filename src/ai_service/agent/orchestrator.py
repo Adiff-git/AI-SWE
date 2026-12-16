@@ -46,8 +46,8 @@ from ai_service.integrations.llm import (
 
 MAX_INPUT_CHARS = 32_000
 MAX_REPLY_CHARS = 8_000
-MAX_TOOL_ROUNDS = 2
-MAX_TOOL_CALLS = 4
+MAX_TOOL_ROUNDS = 3
+MAX_TOOL_CALLS = 6
 MAX_CALLS_PER_REPLY = 2
 
 

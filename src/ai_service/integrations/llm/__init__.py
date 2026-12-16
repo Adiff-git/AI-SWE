@@ -3,6 +3,7 @@
 from ai_service.integrations.llm.client import (
     LLMClient,
     OpenAICompatibleLLMClient,
+    StreamingToolCallingLLMClient,
     ToolCallingLLMClient,
     create_llm_client,
 )
@@ -39,6 +40,7 @@ __all__ = [
     "LLMResponseError",
     "LLMTimeoutError",
     "OpenAICompatibleLLMClient",
+    "StreamingToolCallingLLMClient",
     "ToolAssistantMessage",
     "ToolCall",
     "ToolCallingLLMClient",

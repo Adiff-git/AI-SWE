@@ -3,6 +3,7 @@
 import asyncio
 import json
 import math
+from collections.abc import AsyncIterator
 from typing import cast
 
 from pydantic import ValidationError
@@ -36,6 +37,7 @@ from ai_service.integrations.llm import (
     LLMError,
     LLMMessage,
     LLMResponse,
+    StreamingToolCallingLLMClient,
     ToolCallingLLMClient,
     ToolConversationMessage,
     ToolLLMResponse,
@@ -174,6 +176,150 @@ class ShoppingAgent:
                     catalog_verified=verified,
                     catalog_evidence=tuple(evidence),
                 )
+            if validated.finish_reason != "tool_calls":
+                raise AgentReplyError("The LLM returned inconsistent tool calls.")
+            if (
+                final
+                or len(calls) > MAX_CALLS_PER_REPLY
+                or len(seen_ids) + len(calls) > MAX_TOOL_CALLS
+            ):
+                raise AgentLimitError("The LLM exceeded the tool call budget.")
+            if any(call.id in seen_ids for call in calls):
+                raise AgentReplyError("The LLM repeated a tool call ID.")
+            seen_ids.update(call.id for call in calls)
+            messages.append(validated.message)
+            for call in calls:
+                result = await registry.execute(call)
+                evidence.append(result)
+                messages.append(
+                    ToolResultMessage(tool_call_id=call.id, content=result.model_dump_json())
+                )
+        raise AgentLimitError("The LLM exceeded the tool round budget.")
+
+    async def respond_stream(self, turn: AgentTurn) -> AsyncIterator[str | AgentResult]:
+        """Yield progressive text deltas followed by the final validated AgentResult."""
+        if type(self).respond is not ShoppingAgent.respond or not isinstance(
+            self._llm, StreamingToolCallingLLMClient
+        ):
+            result = await self.respond(turn)
+            yield result.answer
+            yield result
+            return
+
+        with_tools = self._tools is not None and bool(self._tools.names())
+        messages = build_messages(turn, with_tools=with_tools)
+        if sum(len(message.content) for message in messages) > MAX_INPUT_CHARS:
+            raise AgentInputError("Conversation exceeds the input character budget.")
+
+        try:
+            async with asyncio.timeout(self._timeout):
+                if with_tools:
+                    async for item in self._respond_with_tools_stream(turn, list(messages)):
+                        yield item
+                    return
+
+                emitted_notice = False
+                validated_reply: LLMResponse | None = None
+                async for item in self._llm.stream_complete(messages):
+                    if isinstance(item, str):
+                        if not emitted_notice:
+                            emitted_notice = True
+                            yield f"{CATALOG_NOTICE}\n\n"
+                        yield item
+                    else:
+                        validated_reply = item
+        except TimeoutError:
+            raise AgentTimeoutError("Agent turn exceeded its deadline.") from None
+        except LLMError:
+            raise AgentLLMError("The LLM could not complete this agent turn.") from None
+
+        if validated_reply is None:
+            raise AgentReplyError("The LLM returned an invalid assistant reply.")
+        if validated_reply.finish_reason in ("tool_calls", "function_call"):
+            raise AgentCapabilityError("The LLM requested unsupported tool execution.")
+        if validated_reply.finish_reason not in (None, "stop"):
+            raise AgentReplyError("The LLM did not finish a complete text answer.")
+        if len(validated_reply.message.content) > MAX_REPLY_CHARS:
+            raise AgentReplyError("The LLM reply exceeds the output character budget.")
+
+        yield AgentResult(
+            answer=f"{CATALOG_NOTICE}\n\n{validated_reply.message.content}",
+            session_id=turn.session_id,
+        )
+
+    async def _respond_with_tools_stream(
+        self, turn: AgentTurn, messages: list[ToolConversationMessage]
+    ) -> AsyncIterator[str | AgentResult]:
+        registry = cast(ToolRegistry, self._tools)
+        llm = cast(StreamingToolCallingLLMClient, self._llm)
+        definitions = registry.definitions()
+        if turn.history and has_followup_reference_cue(turn.message):
+            refs = extract_history_product_references(turn.history)
+            if refs:
+                hint = format_untrusted_followup_hint(refs)
+                candidate_messages = [
+                    *messages[:-1],
+                    LLMMessage(role="user", content=f"{messages[-1].content}\n\n{hint}"),
+                ]
+                candidate_context = {
+                    "messages": [message.model_dump() for message in candidate_messages],
+                    "tools": [definition.model_dump() for definition in definitions],
+                }
+                if len(json.dumps(candidate_context, ensure_ascii=False)) <= MAX_INPUT_CHARS:
+                    messages = candidate_messages
+
+        seen_ids: set[str] = set()
+        evidence: list[ToolResult] = []
+        for round_index in range(MAX_TOOL_ROUNDS + 1):
+            context = {
+                "messages": [message.model_dump() for message in messages],
+                "tools": [definition.model_dump() for definition in definitions],
+            }
+            if len(json.dumps(context, ensure_ascii=False)) > MAX_INPUT_CHARS:
+                raise AgentLimitError("Tool conversation exceeds the context budget.")
+            final = round_index == MAX_TOOL_ROUNDS
+
+            verified = bool(evidence) and all(
+                item.source == "backend" and item.status in ("ok", "not_found") for item in evidence
+            )
+            has_backend = any(
+                item.source == "backend" and item.status in ("ok", "not_found") for item in evidence
+            )
+            notice = (
+                VERIFIED_CATALOG_NOTICE
+                if verified
+                else PARTIAL_CATALOG_NOTICE
+                if has_backend
+                else CATALOG_NOTICE
+            )
+
+            emitted_notice = False
+            validated: ToolLLMResponse | None = None
+            async for item in llm.stream_with_tools(
+                messages, definitions, tool_choice="none" if final else "auto"
+            ):
+                if isinstance(item, str):
+                    if not emitted_notice:
+                        emitted_notice = True
+                        yield f"{notice}\n\n"
+                    yield item
+                else:
+                    validated = item
+
+            if validated is None:
+                raise AgentReplyError("The LLM returned an invalid tool reply.")
+            calls = validated.message.tool_calls
+            if not calls:
+                if validated.finish_reason not in (None, "stop"):
+                    raise AgentReplyError("The LLM did not finish a complete text answer.")
+                content = validated.message.content or ""
+                yield AgentResult(
+                    answer=f"{notice}\n\n{content}",
+                    session_id=turn.session_id,
+                    catalog_verified=verified,
+                    catalog_evidence=tuple(evidence),
+                )
+                return
             if validated.finish_reason != "tool_calls":
                 raise AgentReplyError("The LLM returned inconsistent tool calls.")
             if (

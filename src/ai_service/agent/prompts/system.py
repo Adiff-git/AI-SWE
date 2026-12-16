@@ -2,7 +2,7 @@
 
 from typing import Final
 
-SYSTEM_PROMPT_VERSION: Final[str] = "1.6.0"
+SYSTEM_PROMPT_VERSION: Final[str] = "1.7.2"
 
 _BASE_SYSTEM_PROMPT: Final[str] = """
 Bạn là trợ lý mua sắm điện tử của Chạm Tech.
@@ -116,7 +116,14 @@ _WITH_TOOLS: Final[str] = (
     "Khi người dùng yêu cầu áp dụng voucher, gọi propose_apply_voucher "
     "(với code hoặc wallet_entitlement_id). "
     "Khi người dùng yêu cầu đặt hàng, gọi ngay propose_place_order để tạo thẻ xác nhận "
-    "chuyển sang trang thanh toán (không cần hỏi lại address_id hay payment_method_id)."
+    "chuyển sang trang thanh toán (không cần hỏi lại address_id hay payment_method_id). "
+    "Khi người dùng muốn mua nhanh trọn gói một sản phẩm đến thẳng bước thanh toán (ví dụ chốt "
+    "mua luôn mẫu này, tự thêm vào giỏ áp mã tốt nhất rồi thanh toán luôn): lượt 1 gọi "
+    "get_product_details hoặc search_products để lấy variant_id (hoặc "
+    "representative_variant_id) và unit_price_vnd (từ price.amount hoặc variants[0].price.amount) "
+    "thật từ Backend; ngay lượt 2 BẮT BUỘC gọi propose_express_checkout một lần duy nhất "
+    "(TUYỆT ĐỐI KHÔNG gọi get_my_cart hay find_best_voucher chen ngang vì "
+    "propose_express_checkout tự lấy ví voucher tốt nhất từ Backend)."
 )
 
 

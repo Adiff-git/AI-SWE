@@ -1,13 +1,15 @@
 """Map stateless chat input and request-local agent evidence to HTTP DTOs."""
 
+import json
 import re
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Sequence
 
-from ai_service.agent.conversation import AgentTurn
+from ai_service.agent.conversation import AgentResult, AgentTurn
 from ai_service.agent.exceptions import AgentReplyError
 from ai_service.agent.orchestrator import ShoppingAgent
 from ai_service.agent.schemas import ChatRequest, ChatResponse, PendingAction
 from ai_service.agent.tools.schemas import (
+    ExpressCheckoutProposalData,
     PendingActionData,
     ProductDetailsData,
     ProductSearchData,
@@ -109,14 +111,7 @@ def select_recommended_product_ids(
     return [product_id for product_id, _ in ordered[:limit]]
 
 
-async def chat(request: ChatRequest, agent: ShoppingAgent) -> ChatResponse:
-    result = await agent.respond(
-        AgentTurn(
-            message=request.message,
-            session_id=request.session_id,
-            history=tuple(request.history),
-        )
-    )
+def build_chat_response(result: AgentResult) -> ChatResponse:
     if not result.answer.strip():
         raise AgentReplyError("The agent returned an empty answer.")
     product_ids: dict[str, None] = {}
@@ -135,17 +130,22 @@ async def chat(request: ChatRequest, agent: ShoppingAgent) -> ChatResponse:
             product_ids[product.product_id] = None
     pending_actions: list[PendingAction] = []
     for evidence in result.catalog_evidence:
-        if (
-            evidence.status == "ok"
-            and isinstance(evidence.data, PendingActionData)
-            and len(pending_actions) < 3
-        ):
+        if evidence.status != "ok":
+            continue
+        raw_actions: Sequence[PendingActionData] = ()
+        if isinstance(evidence.data, PendingActionData):
+            raw_actions = (evidence.data,)
+        elif isinstance(evidence.data, ExpressCheckoutProposalData):
+            raw_actions = evidence.data.actions
+        for action in raw_actions:
+            if len(pending_actions) >= 3:
+                break
             pending_actions.append(
                 PendingAction(
-                    action_type=evidence.data.action_type,
+                    action_type=action.action_type,
                     requires_confirmation=True,
-                    summary=evidence.data.summary,
-                    payload=evidence.data.payload,
+                    summary=action.summary,
+                    payload=action.payload,
                 )
             )
     return ChatResponse(
@@ -159,3 +159,31 @@ async def chat(request: ChatRequest, agent: ShoppingAgent) -> ChatResponse:
         pending_actions=pending_actions,
         quick_replies=extract_quick_replies(result.answer),
     )
+
+
+async def chat(request: ChatRequest, agent: ShoppingAgent) -> ChatResponse:
+    result = await agent.respond(
+        AgentTurn(
+            message=request.message,
+            session_id=request.session_id,
+            history=tuple(request.history),
+        )
+    )
+    return build_chat_response(result)
+
+
+async def stream_chat_events(request: ChatRequest, agent: ShoppingAgent) -> AsyncIterator[str]:
+    """Yield RFC 8895 SSE frames (`delta` chunks followed by a final `done` ChatResponse)."""
+    turn = AgentTurn(
+        message=request.message,
+        session_id=request.session_id,
+        history=tuple(request.history),
+    )
+    async for item in agent.respond_stream(turn):
+        if isinstance(item, str):
+            if item:
+                payload = json.dumps({"delta": item}, ensure_ascii=False)
+                yield f"event: delta\ndata: {payload}\n\n"
+        else:
+            response = build_chat_response(item)
+            yield f"event: done\ndata: {response.model_dump_json()}\n\n"

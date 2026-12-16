@@ -203,7 +203,7 @@ def test_total_round_and_call_bounds() -> None:
             propose(
                 *[call("search_products", '{"query":"laptop"}', f"call_{r}_{i}") for i in range(2)]
             )
-            for r in range(4)
+            for r in range(6)
         ]
     )
     with pytest.raises(AgentLimitError):
@@ -212,8 +212,8 @@ def test_total_round_and_call_bounds() -> None:
                 AgentTurn(message="Hi")
             )
         )
-    assert len(provider.calls) == 6
-    assert len(llm.calls) == 4
+    assert len(provider.calls) == 10
+    assert len(llm.calls) == 6
     assert llm.calls[-1][1] == "none"
 
 

@@ -660,7 +660,7 @@ def test_comparison_uses_existing_detail_tools_and_verified_backend_evidence():
     assert "source=backend" in messages[0]["content"]
     assert "Chưa có kết nối Backend thật" not in messages[0]["content"]
     assert all(json.loads(m["content"])["source"] == "backend" for m in messages[-2:])
-    assert len(llm_requests[0]["tools"]) == 4  # Read-only catalog tools only.
+    assert len(llm_requests[0]["tools"]) == 5  # Read-only catalog tools only.
 
 
 def test_one_success_does_not_certify_failed_comparison():

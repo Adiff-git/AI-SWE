@@ -44,11 +44,40 @@ from ai_service.integrations.llm import (
     ToolResultMessage,
 )
 
-MAX_INPUT_CHARS = 32_000
+MAX_INPUT_CHARS = 48_000
 MAX_REPLY_CHARS = 8_000
 MAX_TOOL_ROUNDS = 5
 MAX_TOOL_CALLS = 10
 MAX_CALLS_PER_REPLY = 2
+
+
+def _message_text_len(message: LLMMessage) -> int:
+    if isinstance(message.content, str):
+        return len(message.content)
+    return sum(len(part.text) for part in message.content if part.type == "text")
+
+
+def _context_budget_dump(message: ToolConversationMessage) -> dict[str, object]:
+    dumped = message.model_dump()
+    content = dumped.get("content")
+    if isinstance(content, list):
+        dumped["content"] = [
+            part
+            if part.get("type") != "image_url"
+            else {"type": "image_url", "image_url": {"url": "<image>", "detail": "low"}}
+            for part in content
+        ]
+    return dumped
+
+
+def _append_followup_hint(message: LLMMessage, hint: str) -> LLMMessage:
+    if isinstance(message.content, str):
+        return LLMMessage(role="user", content=f"{message.content}\n\n{hint}")
+    updated_parts = list(message.content)
+    if updated_parts and updated_parts[0].type == "text":
+        first = updated_parts[0]
+        updated_parts[0] = first.model_copy(update={"text": f"{first.text}\n\n{hint}"})
+    return LLMMessage(role="user", content=updated_parts)
 
 
 class ShoppingAgent:
@@ -68,7 +97,7 @@ class ShoppingAgent:
     async def respond(self, turn: AgentTurn) -> AgentResult:
         with_tools = self._tools is not None and bool(self._tools.names())
         messages = build_messages(turn, with_tools=with_tools)
-        if sum(len(message.content) for message in messages) > MAX_INPUT_CHARS:
+        if sum(_message_text_len(message) for message in messages) > MAX_INPUT_CHARS:
             raise AgentInputError("Conversation exceeds the input character budget.")
 
         try:
@@ -123,10 +152,10 @@ class ShoppingAgent:
                 hint = format_untrusted_followup_hint(refs)
                 candidate_messages = [
                     *messages[:-1],
-                    LLMMessage(role="user", content=f"{messages[-1].content}\n\n{hint}"),
+                    _append_followup_hint(cast(LLMMessage, messages[-1]), hint),
                 ]
                 candidate_context = {
-                    "messages": [message.model_dump() for message in candidate_messages],
+                    "messages": [_context_budget_dump(message) for message in candidate_messages],
                     "tools": [definition.model_dump() for definition in definitions],
                 }
                 if len(json.dumps(candidate_context, ensure_ascii=False)) <= MAX_INPUT_CHARS:
@@ -136,7 +165,7 @@ class ShoppingAgent:
         for round_index in range(MAX_TOOL_ROUNDS + 1):
             # Count structured IDs, arguments and schemas as well as text in tool mode.
             context = {
-                "messages": [message.model_dump() for message in messages],
+                "messages": [_context_budget_dump(message) for message in messages],
                 "tools": [definition.model_dump() for definition in definitions],
             }
             if len(json.dumps(context, ensure_ascii=False)) > MAX_INPUT_CHARS:
@@ -208,7 +237,7 @@ class ShoppingAgent:
 
         with_tools = self._tools is not None and bool(self._tools.names())
         messages = build_messages(turn, with_tools=with_tools)
-        if sum(len(message.content) for message in messages) > MAX_INPUT_CHARS:
+        if sum(_message_text_len(message) for message in messages) > MAX_INPUT_CHARS:
             raise AgentInputError("Conversation exceeds the input character budget.")
 
         try:
@@ -259,10 +288,10 @@ class ShoppingAgent:
                 hint = format_untrusted_followup_hint(refs)
                 candidate_messages = [
                     *messages[:-1],
-                    LLMMessage(role="user", content=f"{messages[-1].content}\n\n{hint}"),
+                    _append_followup_hint(cast(LLMMessage, messages[-1]), hint),
                 ]
                 candidate_context = {
-                    "messages": [message.model_dump() for message in candidate_messages],
+                    "messages": [_context_budget_dump(message) for message in candidate_messages],
                     "tools": [definition.model_dump() for definition in definitions],
                 }
                 if len(json.dumps(candidate_context, ensure_ascii=False)) <= MAX_INPUT_CHARS:
@@ -272,7 +301,7 @@ class ShoppingAgent:
         evidence: list[ToolResult] = []
         for round_index in range(MAX_TOOL_ROUNDS + 1):
             context = {
-                "messages": [message.model_dump() for message in messages],
+                "messages": [_context_budget_dump(message) for message in messages],
                 "tools": [definition.model_dump() for definition in definitions],
             }
             if len(json.dumps(context, ensure_ascii=False)) > MAX_INPUT_CHARS:

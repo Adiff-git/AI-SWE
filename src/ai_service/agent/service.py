@@ -13,6 +13,7 @@ from ai_service.agent.tools.schemas import (
     PendingActionData,
     ProductDetailsData,
     ProductSearchData,
+    SetupBundleData,
     ToolResult,
 )
 
@@ -82,6 +83,9 @@ def select_recommended_product_ids(
         elif item.name == "get_product_details" and isinstance(item.data, ProductDetailsData):
             products = [item.data.product]
             is_detail = True
+        elif item.name == "plan_setup_bundle" and isinstance(item.data, SetupBundleData):
+            products = item.data.items
+            is_detail = True
         else:
             continue
         for product in products:
@@ -107,7 +111,11 @@ def select_recommended_product_ids(
             tier = 3
         return (tier, first_order)
 
-    ordered = sorted(candidates.items(), key=rank)
+    ordered = [
+        (product_id, meta)
+        for product_id, meta in sorted(candidates.items(), key=rank)
+        if rank((product_id, meta))[0] < 3
+    ]
     return [product_id for product_id, _ in ordered[:limit]]
 
 
@@ -124,6 +132,8 @@ def build_chat_response(result: AgentResult) -> ChatResponse:
             evidence.data, ProductDetailsData
         ):
             products = [evidence.data.product]
+        elif evidence.name == "plan_setup_bundle" and isinstance(evidence.data, SetupBundleData):
+            products = evidence.data.items
         else:
             continue
         for product in products:
@@ -167,6 +177,7 @@ async def chat(request: ChatRequest, agent: ShoppingAgent) -> ChatResponse:
             message=request.message,
             session_id=request.session_id,
             history=tuple(request.history),
+            images=tuple(request.images),
         )
     )
     return build_chat_response(result)
@@ -178,6 +189,7 @@ async def stream_chat_events(request: ChatRequest, agent: ShoppingAgent) -> Asyn
         message=request.message,
         session_id=request.session_id,
         history=tuple(request.history),
+        images=tuple(request.images),
     )
     async for item in agent.respond_stream(turn):
         if isinstance(item, str):

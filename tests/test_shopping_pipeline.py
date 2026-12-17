@@ -318,6 +318,7 @@ def test_complete_shopping_consultation(pipeline: Pipeline, scenario: str) -> No
             "get_product_details",
             "list_categories",
             "get_product_reviews",
+            "plan_setup_bundle",
             "get_my_cart",
             "get_my_orders",
             "find_best_voucher",

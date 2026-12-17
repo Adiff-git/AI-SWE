@@ -27,6 +27,7 @@ class ConversationMessage(LLMMessage):
     model_config = ConfigDict(strict=True, frozen=True, extra="forbid")
 
     role: Literal["user", "assistant"]
+    content: str = Field(min_length=1)
 
 
 class AgentTurn(BaseModel):
@@ -37,6 +38,7 @@ class AgentTurn(BaseModel):
     message: str = Field(min_length=1, max_length=4000)
     history: tuple[ConversationMessage, ...] = Field(default=(), max_length=20)
     session_id: str | None = Field(default=None, min_length=1, max_length=128)
+    images: tuple[str, ...] = Field(default=(), max_length=2)
 
     @field_validator("message", "session_id")
     @classmethod

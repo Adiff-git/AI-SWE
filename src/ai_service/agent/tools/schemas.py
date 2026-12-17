@@ -523,6 +523,49 @@ class ExpressCheckoutProposalData(BaseModel):
     actions: list[PendingActionData] = Field(min_length=2, max_length=3)
 
 
+class BundleSlotRequest(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+    slot_name: ShortText
+    query: ShortText
+    category: Identifier | None = None
+    max_price_vnd: Money | None = Field(default=None, gt=0, le=Decimal("1e15"), allow_inf_nan=False)
+
+
+class PlanSetupBundleArgs(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+    slots: list[BundleSlotRequest] = Field(min_length=2, max_length=5)
+    total_budget_vnd: Money = Field(gt=0, le=Decimal("1e15"), allow_inf_nan=False)
+    use_case: ShortText | None = None
+
+
+class BundleItemPick(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+
+    slot_name: ShortText
+    product_id: Identifier
+    variant_id: Identifier | None = None
+    name: ShortText
+    price_vnd: Money = Field(ge=0, allow_inf_nan=False)
+    currency: Currency = "VND"
+    in_stock: bool = True
+    stock_quantity: int | None = Field(default=None, ge=0)
+
+
+class SetupBundleData(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+    use_case: ShortText | None = None
+    total_budget_vnd: Money = Field(gt=0, allow_inf_nan=False)
+    items: list[BundleItemPick] = Field(default_factory=list, max_length=5)
+    missing_slots: list[ShortText] = Field(default_factory=list, max_length=5)
+    total_price_vnd: Money = Field(ge=0, allow_inf_nan=False)
+    remaining_budget_vnd: Money = Field(allow_inf_nan=False)
+    within_budget: bool
+    all_in_stock: bool
+
+
 type ToolData = (
     ProductSearchData
     | ProductDetailsData
@@ -534,6 +577,7 @@ type ToolData = (
     | OrderListData
     | PendingActionData
     | ExpressCheckoutProposalData
+    | SetupBundleData
 )
 
 

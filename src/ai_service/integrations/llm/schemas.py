@@ -7,22 +7,58 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator, model_validator
 
 
+class TextContentPart(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+    type: Literal["text"] = "text"
+    text: str = Field(min_length=1)
+
+    @field_validator("text")
+    @classmethod
+    def reject_blank_text(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("Text content part must not be blank")
+        return value
+
+
+class ImageUrlDetail(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+    url: str = Field(min_length=1, max_length=2_800_000)
+    detail: Literal["low", "high", "auto"] = "low"
+
+
+class ImageContentPart(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+    type: Literal["image_url"] = "image_url"
+    image_url: ImageUrlDetail
+
+
+type MessageContent = str | list[TextContentPart | ImageContentPart]
+
+
 class LLMMessage(BaseModel):
     model_config = ConfigDict(strict=True)
 
     role: Literal["system", "user", "assistant"]
-    content: str = Field(min_length=1)
+    content: MessageContent
 
     @field_validator("content")
     @classmethod
-    def reject_blank_content(cls, value: str) -> str:
-        if not value.strip():
-            raise ValueError("Message content must not be blank")
+    def reject_blank_content(cls, value: MessageContent) -> MessageContent:
+        if isinstance(value, str):
+            if not value.strip():
+                raise ValueError("Message content must not be blank")
+            return value
+        if not value:
+            raise ValueError("Message content parts must not be empty")
         return value
 
 
 class AssistantMessage(LLMMessage):
     role: Literal["assistant"]
+    content: str = Field(min_length=1)
 
 
 class LLMResponse(BaseModel):

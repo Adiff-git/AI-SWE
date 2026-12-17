@@ -74,8 +74,9 @@ def test_registry_definitions_and_json_schema() -> None:
         "get_product_details",
         "list_categories",
         "get_product_reviews",
+        "plan_setup_bundle",
     )
-    search, details, _categories, _reviews = registry.definitions()
+    search, details, _categories, _reviews, _bundle = registry.definitions()
     assert search.parameters["required"] == ["query"]
     assert search.parameters["additionalProperties"] is False
     assert set(search.parameters["properties"]) == {

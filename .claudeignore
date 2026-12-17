@@ -1,0 +1,35 @@
+# Virtual environments & caches
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Build artifacts & lockfiles
+dist/
+build/
+*.egg-info/
+uv.lock
+
+# Secrets & local env
+.env
+.env.*
+!.env.example
+
+# Heavy data, weights, logs, evaluation outputs
+data/
+*.ckpt
+*.pt
+*.bin
+*.onnx
+*.log
+evaluations/agent/results/
+
+# Spec-kit internal templates & IDE files
+.specify/
+.agents/
+.idea/
+.vscode/
+.DS_Store

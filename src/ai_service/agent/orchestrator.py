@@ -48,7 +48,7 @@ MAX_INPUT_CHARS = 48_000
 MAX_REPLY_CHARS = 8_000
 MAX_TOOL_ROUNDS = 5
 MAX_TOOL_CALLS = 10
-MAX_CALLS_PER_REPLY = 2
+MAX_CALLS_PER_REPLY = 5
 
 
 def _message_text_len(message: LLMMessage) -> int:

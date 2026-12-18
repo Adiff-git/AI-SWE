@@ -114,9 +114,52 @@ def _to_voucher_candidate(item: dict[str, Any], now: datetime) -> VoucherCandida
     active = bool(item.get("enabled", item.get("active", True)))
     if valid_from is not None and now < valid_from:
         active = False
-    state = item.get("state")
-    if isinstance(state, str) and state.upper() == "CONSUMED":
+    state = item.get("state") or item.get("status")
+    if isinstance(state, str) and state.upper() in (
+        "CONSUMED",
+        "EXHAUSTED",
+        "USED",
+        "REDEEMED",
+        "EXPIRED",
+        "INACTIVE",
+        "DISABLED",
+        "DEPLETED",
+        "UNAVAILABLE",
+    ):
         active = False
+    for flag_key in ("usable", "eligible", "canRedeem", "available"):
+        if item.get(flag_key) is False:
+            active = False
+    if item.get("exhausted") is True:
+        active = False
+    for rem_key in (
+        "remainingUses",
+        "remainingQuantity",
+        "remainingRedemptions",
+        "remainingCount",
+        "customerRemainingUses",
+        "remainingQuota",
+    ):
+        rem_val = item.get(rem_key)
+        if isinstance(rem_val, int) and not isinstance(rem_val, bool) and rem_val <= 0:
+            active = False
+    for used_key, limit_key in (
+        ("usedCount", "usageLimit"),
+        ("redemptionCount", "maxRedemptions"),
+        ("totalUsed", "totalLimit"),
+        ("customerUsedCount", "perCustomerLimit"),
+    ):
+        used_val = item.get(used_key)
+        limit_val = item.get(limit_key)
+        if (
+            isinstance(used_val, int)
+            and isinstance(limit_val, int)
+            and not isinstance(used_val, bool)
+            and not isinstance(limit_val, bool)
+            and limit_val > 0
+            and used_val >= limit_val
+        ):
+            active = False
     raw_entitlement = item.get("walletEntitlementId") or item.get("wallet_entitlement_id")
     entitlement_id = (
         raw_entitlement

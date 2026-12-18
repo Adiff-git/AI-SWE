@@ -186,7 +186,7 @@ def test_missing_record_is_not_fabricated() -> None:
 def test_batch_call_limit_checked_before_any_dispatch() -> None:
     provider = FakeProvider()
     llm = ScriptedLLM(
-        propose(*[call("search_products", '{"query":"laptop"}', f"call_{i}") for i in range(3)])
+        propose(*[call("search_products", '{"query":"laptop"}', f"call_{i}") for i in range(6)])
     )
     with pytest.raises(AgentLimitError):
         asyncio.run(

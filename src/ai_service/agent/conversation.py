@@ -56,7 +56,7 @@ class AgentResult(BaseModel):
     answer: str
     session_id: str | None = None
     catalog_verified: bool = False
-    catalog_evidence: tuple[ToolResult, ...] = Field(default=(), max_length=4)
+    catalog_evidence: tuple[ToolResult, ...] = Field(default=(), max_length=10)
 
     @model_validator(mode="after")
     def validate_verification(self) -> Self:

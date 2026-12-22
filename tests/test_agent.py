@@ -158,7 +158,7 @@ def test_chat_projects_only_current_backend_products(
     assert response.status_code == 200
     assert response.json()["catalog_verified"] is True
     assert response.json()["product_ids"] == ["p2", "p1"]
-    assert response.json()["recommended_product_ids"] == ["p1", "p2"]
+    assert response.json()["recommended_product_ids"] == ["p1"]
     assert agent.evidence[1] is details
     agent.evidence = ()
     assert client.post("/api/v1/chat", json={"message": "Again"}).json()["product_ids"] == []

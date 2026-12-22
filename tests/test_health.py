@@ -16,4 +16,5 @@ def test_openapi_routes(client: TestClient) -> None:
         "/api/v1/health",
         "/api/v1/recommendations",
         "/api/v1/chat",
+        "/api/v1/products/{product_id}/review-summary",
     }

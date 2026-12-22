@@ -191,8 +191,8 @@ def test_input_budget_does_not_call_llm() -> None:
     turn = AgentTurn(
         message="Hello",
         history=(
-            ConversationMessage(role="user", content="x" * 16_000),
-            ConversationMessage(role="assistant", content="y" * 16_000),
+            ConversationMessage(role="user", content="x" * 24_000),
+            ConversationMessage(role="assistant", content="y" * 24_000),
         ),
     )
     with pytest.raises(AgentInputError, match="input character budget"):

@@ -308,7 +308,7 @@ def test_initial_context_budget(
         json={
             "message": "Hello",
             "history": [
-                {"role": "user", "content": "x" * 32_000},
+                {"role": "user", "content": "x" * 48_000},
                 {"role": "assistant", "content": "Earlier reply"},
             ],
         },
@@ -321,7 +321,7 @@ def test_initial_context_budget(
 @pytest.mark.parametrize("limit", ["context", "batch", "rounds"])
 def test_tool_limits(chat_client: TestClient, monkeypatch: pytest.MonkeyPatch, limit: str) -> None:
     if limit == "batch":
-        llm = ToolLLM(propose(*(tool_call("p1", index) for index in range(3))))
+        llm = ToolLLM(propose(*(tool_call("p1", index) for index in range(6))))
     elif limit == "rounds":
         llm = ToolLLM(*(propose(tool_call("p1", index)) for index in range(6)))
     else:

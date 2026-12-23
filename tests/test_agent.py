@@ -27,13 +27,14 @@ class FakeShoppingAgent(ShoppingAgent):
         self.turns: list[AgentTurn] = []
         self.evidence: tuple[ToolResult, ...] = ()
         self.error: AgentError | None = None
+        self.answer: str = "Advisory notice and answer mentioning unsupported-product."
 
     async def respond(self, turn: AgentTurn) -> AgentResult:
         self.turns.append(turn)
         if self.error is not None:
             raise self.error
         return AgentResult(
-            answer="Advisory notice and answer mentioning unsupported-product.",
+            answer=self.answer,
             session_id=turn.session_id,
             catalog_verified=bool(self.evidence)
             and all(
@@ -157,11 +158,24 @@ def test_chat_projects_only_current_backend_products(
     response = client.post("/api/v1/chat", json={"message": "Compare"})
     assert response.status_code == 200
     assert response.json()["catalog_verified"] is True
-    assert response.json()["product_ids"] == ["p2", "p1"]
+    assert response.json()["product_ids"] == ["p1", "p2"]
     assert response.json()["recommended_product_ids"] == ["p1"]
     assert agent.evidence[1] is details
     agent.evidence = ()
     assert client.post("/api/v1/chat", json={"message": "Again"}).json()["product_ids"] == []
+
+
+def test_chat_prioritizes_recommended_product_ids_first(
+    client: TestClient, agent: FakeShoppingAgent
+) -> None:
+    agent.evidence = (search("p1", "p2", "p3", "p4", "p5"),)
+    agent.answer = "Bạn có thể cân nhắc p4 và p5."
+    response = client.post("/api/v1/chat", json={"message": "Laptop RAM 16GB"})
+    assert response.status_code == 200
+    body = response.json()
+    assert body["recommended_product_ids"] == ["p4", "p5"]
+    assert body["product_ids"][:2] == ["p4", "p5"]
+    assert set(body["product_ids"]) == {"p1", "p2", "p3", "p4", "p5"}
 
 
 @pytest.mark.parametrize(

@@ -1022,3 +1022,46 @@ def test_get_product_reviews_computes_digest_counts_across_mixed_ratings():
     assert result.data.verified_purchase_count == 2
     assert result.data.positive_sample_count == 2
     assert result.data.critical_sample_count == 1
+
+
+def test_search_omits_q_and_defaults_physical_ram_unit_gb():
+    captured_urls: list[httpx.URL] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured_urls.append(request.url)
+        return httpx.Response(
+            200,
+            json={"items": [], "page": 0, "size": 5, "totalItems": 0, "totalPages": 0},
+        )
+
+    async def run():
+        async with httpx.AsyncClient(
+            base_url="http://backend.test", transport=httpx.MockTransport(handler)
+        ) as client:
+            registry = create_product_tools(BackendProductProvider(client))
+            return await registry.execute(
+                call(
+                    "search_products",
+                    {
+                        "category": CATEGORY_ID,
+                        "sort": "price-desc",
+                        "spec_filters": [
+                            {
+                                "key": "physical_ram",
+                                "alternatives": [{"op": "gte", "value": 16}],
+                            }
+                        ],
+                    },
+                )
+            )
+
+    result = asyncio.run(run())
+    assert result.status == "ok"
+    assert len(captured_urls) == 1
+    params = captured_urls[0].params
+    assert "q" not in params
+    assert params["categoryId"] == CATEGORY_ID
+    assert params["sort"] == "price-desc"
+    assert json.loads(params["specFilters"]) == [
+        {"key": "physical_ram", "alternatives": [{"op": "gte", "value": 16, "unit": "GB"}]}
+    ]

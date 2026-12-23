@@ -22,6 +22,26 @@ from ai_service.agent.tools.schemas import (
     SetupBundleData,
 )
 
+_TABLET_ONLY_KEYWORDS = (
+    "ipad",
+    "tablet",
+    "smart keyboard folio",
+    "keyboard folio",
+    "galaxy tab",
+    "surface type cover",
+    "apple pencil",
+)
+
+
+def _wants_tablet(text: str) -> bool:
+    lowered = text.lower()
+    return any(k in lowered for k in ("ipad", "tablet", "galaxy tab", "máy tính bảng"))
+
+
+def _is_tablet_only_accessory(name: str) -> bool:
+    lowered = name.lower()
+    return any(k in lowered for k in _TABLET_ONLY_KEYWORDS)
+
 
 def _product(value: Product) -> Product:
     return Product.model_validate(
@@ -81,9 +101,12 @@ def create_product_tools(
         Tool(
             name="search_products",
             description=(
-                "Tìm sản phẩm theo nhu cầu và bộ lọc giá có tiền tệ rõ ràng. "
-                "Kiểm tra source và status: chỉ source=backend với status=ok là dữ liệu Backend. "
-                "category là ID danh mục; không tự suy đoán ID hoặc tiền tệ."
+                "Tìm sản phẩm theo từ khóa, category UUID, giá (VND), brand_ids, sort và "
+                "spec_filters (bắt buộc kèm category). Khóa spec: physical_ram(GB), "
+                "installed_storage_gb/internal_storage(GB), display_diagonal(inch), "
+                "battery_capacity_mah(mAh), cpu_family, cpu_model, gpu_model, "
+                "display_resolution, operating_system, intended_usage. "
+                "Có thể bỏ query khi lọc theo category + spec_filters (không dùng sort=relevance)."
             ),
             arguments=SearchProductsArgs,
             handler=search,
@@ -176,6 +199,72 @@ def create_product_tools(
                         stock_quantity=stock_qty,
                     )
                 )
+            slot_intent = f"{slot.slot_name} {slot.query} {arguments.use_case or ''}"
+            if not _wants_tablet(slot_intent):
+                compatible_picks = [
+                    item for item in picks if not _is_tablet_only_accessory(item.name)
+                ]
+                if not compatible_picks and any(
+                    kw in f"{slot.slot_name} {slot.query}".lower()
+                    for kw in ("keyboard", "bàn phím")
+                ):
+                    fallback_args = SearchProductsArgs(
+                        query="mechanical keyboard",
+                        category=slot.category,
+                        max_price=max_price,
+                        currency="VND",
+                        sort="relevance",
+                    )
+                    fb_raw = await provider.search_products(fallback_args, limit=5)
+                    if isinstance(fb_raw, ProductSearchData):
+                        fb_products = list(fb_raw.products[:5])
+                    elif isinstance(fb_raw, Sequence) and not isinstance(fb_raw, (str, bytes)):
+                        fb_products = [_product(p) for p in fb_raw[:5]]
+                    else:
+                        fb_products = []
+                    for p in fb_products:
+                        if _is_tablet_only_accessory(p.name):
+                            continue
+                        fb_price: Decimal | None = None
+                        fb_curr = "VND"
+                        if p.pricing is not None and p.pricing.effective_price is not None:
+                            fb_price = p.pricing.effective_price.amount
+                            fb_curr = p.pricing.effective_price.currency
+                        elif p.price is not None:
+                            fb_price = p.price.amount
+                            fb_curr = p.price.currency
+                        elif p.variants:
+                            fb_price = p.variants[0].price.amount
+                            fb_curr = p.variants[0].price.currency
+                        if fb_price is None:
+                            continue
+                        fb_stock = (
+                            p.availability.status != "out_of_stock"
+                            if p.availability is not None
+                            else True
+                        )
+                        fb_qty = (
+                            p.availability.available_quantity
+                            if p.availability is not None
+                            else None
+                        )
+                        fb_vid = p.representative_variant_id or (
+                            p.variants[0].variant_id if p.variants else None
+                        )
+                        compatible_picks.append(
+                            BundleItemPick(
+                                slot_name=slot.slot_name,
+                                product_id=p.product_id,
+                                variant_id=fb_vid,
+                                name=p.name,
+                                price_vnd=fb_price,
+                                currency=fb_curr,
+                                in_stock=fb_stock,
+                                stock_quantity=fb_qty,
+                            )
+                        )
+                if compatible_picks:
+                    picks = compatible_picks
             # Prefer in-stock candidates first, keep top 4 per slot for bounded search
             picks.sort(key=lambda item: (not item.in_stock, item.price_vnd))
             if not picks:

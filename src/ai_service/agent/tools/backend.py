@@ -318,6 +318,15 @@ def _catalog_id(value: str) -> str:
         raise UnsupportedProductFilter from None
 
 
+_REQUIRED_SPEC_UNITS: dict[str, str] = {
+    "physical_ram": "GB",
+    "installed_storage_gb": "GB",
+    "internal_storage": "GB",
+    "display_diagonal": "inch",
+    "battery_capacity_mah": "mAh",
+}
+
+
 def _encode_spec_filters(groups: list[SpecFilterGroup]) -> str:
     payload: list[dict[str, Any]] = []
     for group in groups:
@@ -330,8 +339,11 @@ def _encode_spec_filters(groups: list[SpecFilterGroup]) -> str:
             else:
                 val = alt.value
                 item["value"] = float(val) if isinstance(val, Decimal) else val
-            if alt.unit is not None:
-                item["unit"] = alt.unit
+            unit = alt.unit
+            if unit is None and group.key in _REQUIRED_SPEC_UNITS:
+                unit = _REQUIRED_SPEC_UNITS[group.key]
+            if unit is not None:
+                item["unit"] = unit
             alts.append(item)
         payload.append({"key": group.key, "alternatives": alts})
     encoded = json.dumps(payload, separators=(",", ":"), ensure_ascii=False)
@@ -400,10 +412,11 @@ class BackendProductProvider:
         if arguments.currency not in (None, "VND"):
             raise UnsupportedProductFilter
         params: list[tuple[str, str | int]] = [
-            ("q", arguments.query),
             ("page", 0),
             ("size", limit),
         ]
+        if arguments.query is not None:
+            params.append(("q", arguments.query))
         if arguments.category is not None:
             params.append(("categoryId", _catalog_id(arguments.category)))
         if arguments.brand_ids is not None:

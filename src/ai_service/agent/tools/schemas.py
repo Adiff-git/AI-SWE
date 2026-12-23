@@ -60,11 +60,20 @@ type SpecOperator = Literal["eq", "gt", "gte", "lt", "lte", "between", "prefix",
 class SpecFilterAlternative(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
 
-    op: SpecOperator
-    value: ShortText | int | bool | Money | None = None
+    op: SpecOperator = Field(
+        description=(
+            "Quantity keys use eq/gt/gte/lt/lte/between; text keys use eq/prefix/contains."
+        )
+    )
+    value: ShortText | int | bool | Money | None = Field(
+        default=None, description="Numeric for quantity keys, string for text keys."
+    )
     min: int | Money | None = None
     max: int | Money | None = None
-    unit: ShortText | None = None
+    unit: ShortText | None = Field(
+        default=None,
+        description="Required for quantity keys: GB, inch, or mAh. Omit for text keys.",
+    )
 
     @model_validator(mode="after")
     def validate_operand(self) -> SpecFilterAlternative:
@@ -90,24 +99,46 @@ class SpecFilterAlternative(BaseModel):
 class SpecFilterGroup(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
 
-    key: Identifier
+    key: Identifier = Field(
+        description=(
+            "Quantity keys: physical_ram(GB), installed_storage_gb(GB), internal_storage(GB), "
+            "display_diagonal(inch), battery_capacity_mah(mAh). "
+            "Text keys: display_resolution, cpu_model, cpu_family, gpu_model, "
+            "operating_system, intended_usage."
+        )
+    )
     alternatives: list[SpecFilterAlternative] = Field(min_length=1, max_length=4)
 
 
 class SearchProductsArgs(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
 
-    query: ShortText
+    query: ShortText | None = Field(
+        default=None,
+        description="Optional short English keyword; omit when filtering by category/spec_filters.",
+    )
     category: Identifier | None = None
     brand_ids: list[Identifier] | None = Field(default=None, min_length=1, max_length=20)
     min_price: Money | None = Field(default=None, ge=0, le=Decimal("1e15"), allow_inf_nan=False)
     max_price: Money | None = Field(default=None, ge=0, le=Decimal("1e15"), allow_inf_nan=False)
     currency: Currency | None = None
     sort: SortOption | None = None
-    spec_filters: list[SpecFilterGroup] | None = Field(default=None, min_length=1, max_length=8)
+    spec_filters: list[SpecFilterGroup] | None = Field(
+        default=None,
+        min_length=1,
+        max_length=8,
+        description=(
+            "Requires category UUID. Use approved spec keys, e.g. "
+            '[{"key":"physical_ram","alternatives":[{"op":"gte","value":16,"unit":"GB"}]}].'
+        ),
+    )
 
     @model_validator(mode="after")
     def validate_prices(self) -> SearchProductsArgs:
+        if self.query is None and self.category is None:
+            raise ValueError("Search requires query or category")
+        if self.query is None and self.sort == "relevance":
+            raise ValueError("sort='relevance' requires query")
         if (self.min_price is not None or self.max_price is not None) and self.currency is None:
             raise ValueError("Price constraints require an explicit currency")
         if (

@@ -158,14 +158,14 @@ def build_chat_response(result: AgentResult) -> ChatResponse:
                     payload=action.payload,
                 )
             )
+    recommended = select_recommended_product_ids(result.answer, result.catalog_evidence)
+    ordered_product_ids = list(dict.fromkeys([*recommended, *product_ids]))
     return ChatResponse(
         answer=result.answer,
         session_id=result.session_id,
         catalog_verified=result.catalog_verified,
-        product_ids=list(product_ids),
-        recommended_product_ids=select_recommended_product_ids(
-            result.answer, result.catalog_evidence
-        ),
+        product_ids=ordered_product_ids,
+        recommended_product_ids=recommended,
         pending_actions=pending_actions,
         quick_replies=extract_quick_replies(result.answer),
     )

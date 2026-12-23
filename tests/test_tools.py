@@ -77,7 +77,7 @@ def test_registry_definitions_and_json_schema() -> None:
         "plan_setup_bundle",
     )
     search, details, _categories, _reviews, _bundle = registry.definitions()
-    assert search.parameters["required"] == ["query"]
+    assert not search.parameters.get("required")
     assert search.parameters["additionalProperties"] is False
     assert set(search.parameters["properties"]) == {
         "query",
@@ -93,6 +93,23 @@ def test_registry_definitions_and_json_schema() -> None:
     assert details.parameters["additionalProperties"] is False
     search.parameters.clear()
     assert registry.definitions()[0].parameters["type"] == "object"
+
+
+def test_search_products_requires_query_or_category_and_guards_relevance_sort() -> None:
+    from ai_service.agent.tools.schemas import SearchProductsArgs
+
+    with pytest.raises(ValidationError, match="query or category"):
+        SearchProductsArgs.model_validate({})
+    with pytest.raises(ValidationError, match="relevance"):
+        SearchProductsArgs.model_validate({"category": "cat-laptop", "sort": "relevance"})
+    ok = SearchProductsArgs.model_validate(
+        {
+            "category": "cat-laptop",
+            "sort": "price-desc",
+            "spec_filters": [{"key": "physical_ram", "alternatives": [{"op": "gte", "value": 16}]}],
+        }
+    )
+    assert ok.query is None
 
 
 async def no_result(arguments: ProductDetailsArgs) -> None:

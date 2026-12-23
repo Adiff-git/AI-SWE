@@ -254,3 +254,41 @@ async def test_multimodal_agent_turn_builds_vision_message_without_tripping_text
     result = await agent.respond(turn)
     assert "chuột gaming" in result.answer
     assert isinstance(captured[-1].content, list)
+
+
+@pytest.mark.anyio
+async def test_plan_setup_bundle_filters_out_ipad_keyboard_for_pc_setup() -> None:
+    provider = _BundleFakeProvider(
+        {
+            "chuột": [_make_product("m1", "HP X3000 G3 Wireless Mouse", 1_000_000)],
+            "bàn phím": [
+                _make_product(
+                    "k-ipad",
+                    "Apple Smart Keyboard Folio (for 11-inch iPad Pro)",
+                    1_000_000,
+                ),
+                _make_product("k-pc", "Logitech K380 Wireless Keyboard", 950_000),
+            ],
+            "tai nghe": [_make_product("h1", "JBL TUNE 205", 1_000_000)],
+        }
+    )
+    registry = create_product_tools(provider)
+    call = ToolCall(
+        id="tc-bundle-pc",
+        function=ToolFunction(
+            name="plan_setup_bundle",
+            arguments=(
+                '{"slots": ['
+                '{"slot_name": "Chuột", "query": "chuột"}, '
+                '{"slot_name": "Bàn phím", "query": "bàn phím"}, '
+                '{"slot_name": "Tai nghe", "query": "tai nghe"}'
+                '], "total_budget_vnd": 3000000}'
+            ),
+        ),
+    )
+    result = await registry.execute(call)
+    assert result.status == "ok"
+    assert isinstance(result.data, SetupBundleData)
+    names = [item.name for item in result.data.items]
+    assert all("ipad" not in n.lower() and "folio" not in n.lower() for n in names)
+    assert "Logitech K380 Wireless Keyboard" in names

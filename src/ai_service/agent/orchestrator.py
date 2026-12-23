@@ -170,7 +170,7 @@ class ShoppingAgent:
             }
             if len(json.dumps(context, ensure_ascii=False)) > MAX_INPUT_CHARS:
                 raise AgentLimitError("Tool conversation exceeds the context budget.")
-            final = round_index == MAX_TOOL_ROUNDS
+            final = round_index == MAX_TOOL_ROUNDS or len(seen_ids) >= MAX_TOOL_CALLS
             reply = await llm.complete_with_tools(
                 messages, definitions, tool_choice="none" if final else "auto"
             )
@@ -207,12 +207,48 @@ class ShoppingAgent:
                 )
             if validated.finish_reason != "tool_calls":
                 raise AgentReplyError("The LLM returned inconsistent tool calls.")
-            if (
-                final
-                or len(calls) > MAX_CALLS_PER_REPLY
-                or len(seen_ids) + len(calls) > MAX_TOOL_CALLS
-            ):
+            if final or len(calls) > MAX_CALLS_PER_REPLY:
                 raise AgentLimitError("The LLM exceeded the tool call budget.")
+            if len(seen_ids) + len(calls) > MAX_TOOL_CALLS:
+                if not evidence:
+                    raise AgentLimitError("The LLM exceeded the tool call budget.")
+                # Gracefully synthesize a final answer from gathered evidence instead of failing with 503.
+                final_reply = await llm.complete_with_tools(
+                    messages, definitions, tool_choice="none"
+                )
+                if not isinstance(final_reply, ToolLLMResponse):
+                    raise AgentReplyError("The LLM returned an invalid tool reply.")
+                try:
+                    validated_final = ToolLLMResponse.model_validate(
+                        final_reply.model_dump(warnings=False)
+                    )
+                except ValueError:
+                    raise AgentReplyError("The LLM returned an invalid tool reply.") from None
+                if validated_final.message.tool_calls:
+                    raise AgentLimitError("The LLM exceeded the tool call budget.")
+                if validated_final.finish_reason not in (None, "stop"):
+                    raise AgentReplyError("The LLM did not finish a complete text answer.")
+                verified = bool(evidence) and all(
+                    item.source == "backend" and item.status in ("ok", "not_found")
+                    for item in evidence
+                )
+                has_backend = any(
+                    item.source == "backend" and item.status in ("ok", "not_found")
+                    for item in evidence
+                )
+                notice = (
+                    VERIFIED_CATALOG_NOTICE
+                    if verified
+                    else PARTIAL_CATALOG_NOTICE
+                    if has_backend
+                    else CATALOG_NOTICE
+                )
+                return AgentResult(
+                    answer=f"{notice}\n\n{validated_final.message.content}",
+                    session_id=turn.session_id,
+                    catalog_verified=verified,
+                    catalog_evidence=tuple(evidence),
+                )
             if any(call.id in seen_ids for call in calls):
                 raise AgentReplyError("The LLM repeated a tool call ID.")
             seen_ids.update(call.id for call in calls)
@@ -351,12 +387,51 @@ class ShoppingAgent:
                 return
             if validated.finish_reason != "tool_calls":
                 raise AgentReplyError("The LLM returned inconsistent tool calls.")
-            if (
-                final
-                or len(calls) > MAX_CALLS_PER_REPLY
-                or len(seen_ids) + len(calls) > MAX_TOOL_CALLS
-            ):
+            if final or len(calls) > MAX_CALLS_PER_REPLY:
                 raise AgentLimitError("The LLM exceeded the tool call budget.")
+            if len(seen_ids) + len(calls) > MAX_TOOL_CALLS:
+                if not evidence:
+                    raise AgentLimitError("The LLM exceeded the tool call budget.")
+                # Gracefully synthesize a final answer from gathered evidence instead of failing with 503.
+                final_reply = await llm.complete_with_tools(
+                    messages, definitions, tool_choice="none"
+                )
+                if not isinstance(final_reply, ToolLLMResponse):
+                    raise AgentReplyError("The LLM returned an invalid tool reply.")
+                try:
+                    validated_final = ToolLLMResponse.model_validate(
+                        final_reply.model_dump(warnings=False)
+                    )
+                except ValueError:
+                    raise AgentReplyError("The LLM returned an invalid tool reply.") from None
+                if validated_final.message.tool_calls:
+                    raise AgentLimitError("The LLM exceeded the tool call budget.")
+                if validated_final.finish_reason not in (None, "stop"):
+                    raise AgentReplyError("The LLM did not finish a complete text answer.")
+                verified = bool(evidence) and all(
+                    item.source == "backend" and item.status in ("ok", "not_found")
+                    for item in evidence
+                )
+                has_backend = any(
+                    item.source == "backend" and item.status in ("ok", "not_found")
+                    for item in evidence
+                )
+                notice = (
+                    VERIFIED_CATALOG_NOTICE
+                    if verified
+                    else PARTIAL_CATALOG_NOTICE
+                    if has_backend
+                    else CATALOG_NOTICE
+                )
+                final_answer = f"{notice}\n\n{validated_final.message.content}"
+                yield final_answer
+                yield AgentResult(
+                    answer=final_answer,
+                    session_id=turn.session_id,
+                    catalog_verified=verified,
+                    catalog_evidence=tuple(evidence),
+                )
+                return
             if any(call.id in seen_ids for call in calls):
                 raise AgentReplyError("The LLM repeated a tool call ID.")
             seen_ids.update(call.id for call in calls)

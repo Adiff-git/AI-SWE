@@ -212,7 +212,8 @@ class ShoppingAgent:
             if len(seen_ids) + len(calls) > MAX_TOOL_CALLS:
                 if not evidence:
                     raise AgentLimitError("The LLM exceeded the tool call budget.")
-                # Gracefully synthesize a final answer from gathered evidence instead of failing with 503.
+                # Gracefully synthesize a final answer from gathered evidence
+                # instead of failing with 503.
                 final_reply = await llm.complete_with_tools(
                     messages, definitions, tool_choice="none"
                 )
@@ -392,7 +393,8 @@ class ShoppingAgent:
             if len(seen_ids) + len(calls) > MAX_TOOL_CALLS:
                 if not evidence:
                     raise AgentLimitError("The LLM exceeded the tool call budget.")
-                # Gracefully synthesize a final answer from gathered evidence instead of failing with 503.
+                # Gracefully synthesize a final answer from gathered evidence
+                # instead of failing with 503.
                 final_reply = await llm.complete_with_tools(
                     messages, definitions, tool_choice="none"
                 )

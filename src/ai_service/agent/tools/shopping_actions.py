@@ -947,8 +947,8 @@ def register_shopping_action_tools(
         Tool(
             name="propose_apply_voucher",
             description=(
-                "Đề xuất áp dụng voucher tốt nhất vào giỏ hàng; "
-                "luôn yêu cầu người dùng bấm xác nhận."
+                "Đề xuất áp dụng voucher vào giỏ hàng; luôn yêu cầu người dùng bấm xác nhận. "
+                "CHỈ truyền ĐÚNG MỘT trong hai tham số: wallet_entitlement_id HOẶC code (không truyền cả hai)."
             ),
             arguments=ProposeApplyVoucherArgs,
             handler=propose_apply_voucher,

@@ -72,6 +72,9 @@ def _parse_llm_json(raw: str) -> dict[str, Any]:
     return parsed
 
 
+_EMPTY_BULLET_VALUES = frozenset({"[]", "{}", "none", "null", "n/a", "-", "không có", "khong co"})
+
+
 def _clean_bullets(items: object) -> list[str]:
     if not isinstance(items, list):
         return []
@@ -79,7 +82,7 @@ def _clean_bullets(items: object) -> list[str]:
     for item in items:
         if isinstance(item, str):
             cleaned = item.strip()
-            if cleaned and len(cleaned) <= 120:
+            if cleaned and len(cleaned) <= 120 and cleaned.lower() not in _EMPTY_BULLET_VALUES:
                 result.append(cleaned)
         if len(result) >= 4:
             break

@@ -160,6 +160,13 @@ def build_chat_response(result: AgentResult) -> ChatResponse:
             )
     recommended = select_recommended_product_ids(result.answer, result.catalog_evidence)
     ordered_product_ids = list(dict.fromkeys([*recommended, *product_ids]))
+    quick_replies = extract_quick_replies(result.answer)
+    if not quick_replies and not result.catalog_verified and "?" in result.answer:
+        quick_replies = [
+            "Laptop học tập / lập trình",
+            "Tai nghe chống ồn",
+            "Phụ kiện & sạc nhanh",
+        ]
     return ChatResponse(
         answer=result.answer,
         session_id=result.session_id,
@@ -167,7 +174,7 @@ def build_chat_response(result: AgentResult) -> ChatResponse:
         product_ids=ordered_product_ids,
         recommended_product_ids=recommended,
         pending_actions=pending_actions,
-        quick_replies=extract_quick_replies(result.answer),
+        quick_replies=quick_replies,
     )
 
 

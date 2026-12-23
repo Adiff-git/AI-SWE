@@ -392,7 +392,11 @@ def test_complete_shopping_consultation(pipeline: Pipeline, scenario: str) -> No
         "product_ids": [],
         "recommended_product_ids": [],
         "pending_actions": [],
-        "quick_replies": [],
+        "quick_replies": [
+            "Laptop học tập / lập trình",
+            "Tai nghe chống ồn",
+            "Phụ kiện & sạc nhanh",
+        ],
     }
     assert pipeline.turns[-1].history == ()
     assert pipeline.results[-1].catalog_evidence == ()

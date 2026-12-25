@@ -325,6 +325,7 @@ def test_complete_shopping_consultation(pipeline: Pipeline, scenario: str) -> No
             "preview_prices_with_vouchers",
             "propose_add_to_cart",
             "propose_apply_voucher",
+            "get_checkout_options",
             "propose_place_order",
             "propose_express_checkout",
         ]

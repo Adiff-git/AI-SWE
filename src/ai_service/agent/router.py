@@ -18,8 +18,8 @@ from ai_service.agent.schemas import (
     ChatResponse,
     ChatValidationErrorResponse,
 )
-from ai_service.agent.service import chat, stream_chat_events
-from ai_service.agent.tools.shopping_actions import REQUEST_AUTHORIZATION
+from ai_service.agent.service import chat, recent_user_messages, stream_chat_events
+from ai_service.agent.tools.shopping_actions import REQUEST_AUTHORIZATION, REQUEST_USER_MESSAGES
 from ai_service.integrations.llm.exceptions import LLMResponseError
 
 router = APIRouter(tags=["agent"])
@@ -63,11 +63,13 @@ def _map_agent_exception(exc: Exception) -> HTTPException:
 async def chat_message(payload: ChatRequest, request: Request) -> ChatResponse:
     """Complete one turn using the application-owned shopping agent."""
     auth_token = REQUEST_AUTHORIZATION.set(request.headers.get("Authorization"))
+    msg_token = REQUEST_USER_MESSAGES.set(recent_user_messages(payload))
     try:
         return await chat(payload, request.app.state.shopping_agent)
     except Exception as exc:
         raise _map_agent_exception(exc) from None
     finally:
+        REQUEST_USER_MESSAGES.reset(msg_token)
         REQUEST_AUTHORIZATION.reset(auth_token)
 
 
@@ -79,7 +81,9 @@ async def chat_message_stream(payload: ChatRequest, request: Request) -> Streami
     agent = request.app.state.shopping_agent
     raw_stream = stream_chat_events(payload, agent)
 
+    user_messages = recent_user_messages(payload)
     init_token = REQUEST_AUTHORIZATION.set(auth_header)
+    init_msg_token = REQUEST_USER_MESSAGES.set(user_messages)
     try:
         first_frame = await anext(raw_stream)
     except StopAsyncIteration:
@@ -91,11 +95,13 @@ async def chat_message_stream(payload: ChatRequest, request: Request) -> Streami
         await raw_stream.aclose()
         raise _map_agent_exception(exc) from None
     finally:
+        REQUEST_USER_MESSAGES.reset(init_msg_token)
         REQUEST_AUTHORIZATION.reset(init_token)
 
     async def event_generator() -> AsyncIterator[str]:
         yield first_frame
         stream_token = REQUEST_AUTHORIZATION.set(auth_header)
+        stream_msg_token = REQUEST_USER_MESSAGES.set(user_messages)
         try:
             async for frame in raw_stream:
                 yield frame
@@ -104,6 +110,7 @@ async def chat_message_stream(payload: ChatRequest, request: Request) -> Streami
             err_payload = json.dumps({"detail": mapped.detail}, ensure_ascii=False)
             yield f"event: error\ndata: {err_payload}\n\n"
         finally:
+            REQUEST_USER_MESSAGES.reset(stream_msg_token)
             REQUEST_AUTHORIZATION.reset(stream_token)
             await raw_stream.aclose()
 

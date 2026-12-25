@@ -178,6 +178,12 @@ def build_chat_response(result: AgentResult) -> ChatResponse:
     )
 
 
+def recent_user_messages(request: ChatRequest) -> tuple[str, ...]:
+    """Newest-first customer-authored text: this message, then the previous user turn."""
+    previous = [item.content for item in request.history if item.role == "user"][-1:]
+    return (request.message, *previous)
+
+
 async def chat(request: ChatRequest, agent: ShoppingAgent) -> ChatResponse:
     result = await agent.respond(
         AgentTurn(

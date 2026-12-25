@@ -509,15 +509,64 @@ class ProposeApplyVoucherArgs(BaseModel):
         return self
 
 
+class PlaceOrderItem(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+    product_variant_id: Identifier
+    quantity: int = Field(ge=1, le=999)
+    product_name: ShortText
+    unit_price_vnd: Money = Field(ge=0, le=Decimal("1e15"), allow_inf_nan=False)
+
+
 class ProposePlaceOrderArgs(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
 
-    address_id: int | None = Field(default=None, gt=0)
+    # Empty items = order whatever is currently selected in the cart.
+    items: list[PlaceOrderItem] = Field(default_factory=list, max_length=10)
+    address_id: int | None = Field(default=None, gt=0)  # None = default address
+    payment_method_code: Literal["COD", "VNPAY"] | None = None
     payment_method_id: int | None = Field(default=None, gt=0)
+    # Required on purpose: the model must ask the customer how many points to use (0 = none).
+    points_to_use: int = Field(ge=0, le=10**12)
+    voucher_code: ShortText | None = None
+    wallet_entitlement_id: int | None = Field(default=None, gt=0)
+    use_best_voucher: bool = False
     note: ShortText | None = None
     estimated_total_vnd: Money | None = Field(
         default=None, ge=0, le=Decimal("1e15"), allow_inf_nan=False
     )
+    # Only honoured for COD, with items, when the customer's own message asked to order right away.
+    place_immediately: bool = False
+
+
+class GetCheckoutOptionsArgs(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+
+class CheckoutAddress(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+    id: int = Field(gt=0)
+    label: ShortText
+    is_default: bool = False
+
+
+class CheckoutPaymentMethod(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+    id: int = Field(gt=0)
+    code: ShortText
+    name: ShortText
+
+
+class CheckoutOptionsData(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+    addresses: list[CheckoutAddress] = Field(default_factory=list, max_length=5)
+    addresses_truncated: bool = False
+    payment_methods: list[CheckoutPaymentMethod] = Field(default_factory=list, max_length=5)
+    points_balance_vnd: int | None = Field(default=None, ge=0)
+    shipping_fee_vnd: int | None = Field(default=None, ge=0)
 
 
 class PendingActionData(BaseModel):
@@ -608,6 +657,7 @@ type ToolData = (
     | OrderListData
     | PendingActionData
     | ExpressCheckoutProposalData
+    | CheckoutOptionsData
     | SetupBundleData
 )
 

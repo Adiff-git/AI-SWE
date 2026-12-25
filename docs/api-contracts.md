@@ -105,6 +105,13 @@ Empty/missing successful lookups can yield verification true with no IDs.
 `pending_actions` (≤3) lists confirmation-gated proposals (`ADD_TO_CART`,
 `APPLY_VOUCHER`, `PLACE_ORDER`) with `requires_confirmation: true`, `summary` and a
 Backend-shaped `payload`; the AI never mutates cart/order/payment itself.
+A `PLACE_ORDER` payload is `{items: [{productVariantId, quantity}], addressId|null (default
+address), paymentMethodId|null, paymentMethodCode: "COD"|"VNPAY"|null, pointsToUse, note,
+voucher?: {walletEntitlementId}|{code}, autoExecute}`. Empty `items` means "the currently
+selected cart lines". `autoExecute: true` is a *request* to the UI to place the order without a
+further click and is only emitted for COD orders with items when the customer's own latest
+message (or previous turn) asked to order right away (`explicit_order_intent`); the UI must
+still re-check the resolved payment method before acting.
 `quick_replies` (≤4, ≤80 chars) are extracted from a trailing
 `Gợi ý chọn nhanh: A | B | C` line for UI chips. Customer-scoped tools receive the
 caller's `Authorization` header forwarded by Backend.

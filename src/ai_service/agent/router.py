@@ -1,4 +1,5 @@
 import json
+import logging
 from collections.abc import AsyncIterator
 
 from fastapi import APIRouter, HTTPException, Request
@@ -22,10 +23,15 @@ from ai_service.agent.service import chat, recent_user_messages, stream_chat_eve
 from ai_service.agent.tools.shopping_actions import REQUEST_AUTHORIZATION, REQUEST_USER_MESSAGES
 from ai_service.integrations.llm.exceptions import LLMResponseError
 
+logger = logging.getLogger(__name__)
 router = APIRouter(tags=["agent"])
 
 
 def _map_agent_exception(exc: Exception) -> HTTPException:
+    cause = exc.__cause__ or exc.__context__
+    logger.warning(
+        "agent failure: %s (cause=%s)", type(exc).__name__, type(cause).__name__ if cause else None
+    )
     if isinstance(exc, AgentInputError):
         return HTTPException(status_code=422, detail="Invalid conversation input")
     if isinstance(exc, AgentLLMError):

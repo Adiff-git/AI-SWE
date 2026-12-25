@@ -8,7 +8,12 @@ import pytest
 
 from ai_service.agent.conversation import CATALOG_NOTICE, AgentTurn, ConversationMessage
 from ai_service.agent.exceptions import AgentLimitError, AgentReplyError, AgentTimeoutError
-from ai_service.agent.orchestrator import MAX_INPUT_CHARS, ShoppingAgent
+from ai_service.agent.orchestrator import (
+    MAX_INPUT_CHARS,
+    MAX_TOOL_CALLS,
+    MAX_TOOL_ROUNDS,
+    ShoppingAgent,
+)
 from ai_service.agent.prompts import build_messages, system_prompt
 from ai_service.agent.tools import Product, SearchProductsArgs, create_product_tools
 from ai_service.integrations.llm import (
@@ -202,9 +207,9 @@ def test_total_round_and_call_bounds() -> None:
     llm = ScriptedLLM(
         *[
             propose(
-                *[call("search_products", '{"query":"laptop"}', f"call_{r}_{i}") for i in range(2)]
+                *[call("search_products", '{"query":"laptop"}', f"call_{r}_{i}") for i in range(4)]
             )
-            for r in range(6)
+            for r in range(MAX_TOOL_ROUNDS + 1)
         ]
     )
     with pytest.raises(AgentLimitError):
@@ -213,8 +218,8 @@ def test_total_round_and_call_bounds() -> None:
                 AgentTurn(message="Hi")
             )
         )
-    assert len(provider.calls) == 10
-    assert len(llm.calls) == 6
+    assert len(provider.calls) == MAX_TOOL_CALLS
+    assert len(llm.calls) == MAX_TOOL_CALLS // 4 + 1
     assert llm.calls[-1][1] == "none"
 
 
@@ -259,7 +264,9 @@ def test_tool_result_is_untrusted_data_not_system_instructions() -> None:
     assert json.loads(messages[-1].content)["data"]["products"][0]["name"] == provider.product.name
 
 
-def test_tool_results_count_toward_context_budget() -> None:
+def test_tool_results_count_toward_context_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Shrink the tool-conversation budget to the initial one so a small history can tip it over.
+    monkeypatch.setattr("ai_service.agent.orchestrator.MAX_TOOL_CONTEXT_CHARS", MAX_INPUT_CHARS)
     provider = FakeProvider()
     registry = create_product_tools(provider)
     initial = AgentTurn(

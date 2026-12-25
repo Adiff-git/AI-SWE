@@ -139,6 +139,7 @@ def test_shopping_action_proposals_require_confirmation_and_project_to_chat_resp
                                 {
                                     "address_id": 7,
                                     "payment_method_id": 2,
+                                    "points_to_use": 0,
                                     "note": "Giao giờ hành chính",
                                     "estimated_total_vnd": "9230000",
                                 }
@@ -176,9 +177,13 @@ def test_shopping_action_proposals_require_confirmation_and_project_to_chat_resp
     assert res.pending_actions[0].payload == {"productVariantId": variant_id, "quantity": 1}
     assert res.pending_actions[1].payload == {"code": "FLAT800K"}
     assert res.pending_actions[2].payload == {
+        "items": [],
         "addressId": 7,
         "paymentMethodId": 2,
+        "paymentMethodCode": None,
+        "pointsToUse": 0,
         "note": "Giao giờ hành chính",
+        "autoExecute": False,
     }
 
 
@@ -760,7 +765,9 @@ def test_get_my_cart_reads_items_recommends_better_voucher_and_resolves_entitlem
                         id="order-1",
                         function=ToolFunction(
                             name="propose_place_order",
-                            arguments=json.dumps({"estimated_total_vnd": "9000000"}),
+                            arguments=json.dumps(
+                                {"estimated_total_vnd": "9000000", "points_to_use": 0}
+                            ),
                         ),
                     ),
                 ],
@@ -1182,5 +1189,9 @@ def test_propose_express_checkout_bundles_add_voucher_and_order_in_one_call() ->
         assert res.pending_actions[0].payload == {"productVariantId": variant_id, "quantity": 1}
         assert res.pending_actions[1].payload == {"walletEntitlementId": 66}
         assert "9000000 VND" in res.pending_actions[2].summary
+        assert res.pending_actions[2].payload["items"] == [
+            {"productVariantId": variant_id, "quantity": 1}
+        ]
+        assert res.pending_actions[2].payload["voucher"] == {"walletEntitlementId": 66}
 
     asyncio.run(_run())

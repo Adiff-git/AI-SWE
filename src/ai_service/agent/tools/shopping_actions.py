@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
+import unicodedata
 from contextvars import ContextVar
 from datetime import UTC, datetime
 from decimal import ROUND_FLOOR, Decimal
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 
@@ -21,14 +24,19 @@ from ai_service.agent.tools.schemas import (
     BestVoucherData,
     CartItemSnapshot,
     CartSnapshotData,
+    CheckoutAddress,
+    CheckoutOptionsData,
+    CheckoutPaymentMethod,
     ExpressCheckoutProposalData,
     FindBestVoucherArgs,
+    GetCheckoutOptionsArgs,
     GetMyCartArgs,
     GetMyOrdersArgs,
     OrderItemPreviewSnapshot,
     OrderListData,
     OrderSummarySnapshot,
     PendingActionData,
+    PlaceOrderItem,
     PreviewPricesWithVouchersArgs,
     ProductVoucherPriceItem,
     ProposeAddToCartArgs,
@@ -43,10 +51,27 @@ from ai_service.agent.tools.schemas import (
 from ai_service.integrations.backend_client import BackendResponseTooLarge, read_backend_response
 
 REQUEST_AUTHORIZATION: ContextVar[str | None] = ContextVar("request_authorization", default=None)
+# The customer's own latest messages (newest first); used to gate auto-placing COD orders.
+REQUEST_USER_MESSAGES: ContextVar[tuple[str, ...]] = ContextVar("request_user_messages", default=())
+_ORDER_NOW_RE = re.compile(r"\b(?:đặt|tạo|chốt|mua)\b[^.!?\n]{0,40}\b(?:luôn|ngay|liền)\b")
+_ORDER_BLOCK_RE = re.compile(r"\b(?:không|đừng|chưa|khoan|hủy|huỷ|đợi|chờ)\b")
 _CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]+")
 MAX_CART_SNAPSHOT_ITEMS = 10
 MAX_CART_WARNINGS = 6
 LOW_STOCK_THRESHOLD = 3
+
+
+def explicit_order_intent(messages: tuple[str, ...] | None = None) -> bool:
+    """True when the customer themself asked to place the order right away.
+
+    Looks only at what the customer typed (current + previous turn), never at tool output
+    such as reviews or descriptions, so third-party text cannot trigger an order.
+    """
+    for raw in (REQUEST_USER_MESSAGES.get() if messages is None else messages)[:2]:
+        text = unicodedata.normalize("NFC", raw).lower()
+        if _ORDER_NOW_RE.search(text) and not _ORDER_BLOCK_RE.search(text):
+            return True
+    return False
 
 
 def _safe_short_text(raw: Any, *, max_len: int = 200) -> str | None:
@@ -680,6 +705,266 @@ async def _fetch_backend_orders(
     )
 
 
+async def _backend_get_json(
+    backend_client: httpx.AsyncClient, auth_header: str, path: str, *, auth: bool = True
+) -> Any:
+    headers = {"Accept": "application/json"}
+    if auth:
+        headers["Authorization"] = auth_header
+    try:
+        async with backend_client.stream("GET", path, headers=headers) as response:
+            if response.status_code in (401, 403):
+                raise ProductProviderUnavailable("Cần đăng nhập để xem thông tin thanh toán.")
+            if not response.is_success:
+                raise BackendProductUnavailable("Không thể tải thông tin thanh toán từ Backend.")
+            raw_body = await read_backend_response(response)
+    except (ProductProviderUnavailable, BackendProductUnavailable):
+        raise
+    except (httpx.HTTPError, BackendResponseTooLarge):
+        raise BackendProductUnavailable("Không thể tải thông tin thanh toán từ Backend.") from None
+    try:
+        return json.loads(raw_body.decode("utf-8"))
+    except Exception:
+        raise InvalidProductPayload("Dữ liệu thanh toán không hợp lệ.") from None
+
+
+def _nonneg_int_or_none(value: Any) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, int | float) or value < 0:
+        return None
+    return int(value)
+
+
+_POINTS_WORD_RE = re.compile(r"\b(?:điểm|diem|point|points)\b")
+
+
+async def _points_choice_needed(
+    backend_client: httpx.AsyncClient | None, points_to_use: int
+) -> CheckoutOptionsData | None:
+    """Checkout options (with the points balance) if the customer must still choose points.
+
+    Returned instead of a proposal so the model sees the balance and asks the customer.
+    """
+    auth_header = REQUEST_AUTHORIZATION.get()
+    if points_to_use > 0 or backend_client is None or not auth_header:
+        return None
+    if any(_POINTS_WORD_RE.search(m.lower()) for m in REQUEST_USER_MESSAGES.get()):
+        return None
+    try:
+        options = await _fetch_checkout_options(backend_client, auth_header)
+    except (ProductProviderUnavailable, BackendProductUnavailable):
+        return None
+    if not options.points_balance_vnd:
+        return None
+    return options.model_copy(
+        update={
+            "instruction": (
+                "CHƯA đặt đơn. Khách có điểm nhưng chưa nói dùng bao nhiêu: hãy hỏi 'muốn dùng "
+                "bao nhiêu điểm?' kèm 'Gợi ý chọn nhanh: Không dùng điểm | Dùng tối đa', "
+                "chưa nói là đang đặt đơn."
+            )
+        }
+    )
+
+
+async def _known_variant_ids(
+    backend_client: httpx.AsyncClient, product_name: str
+) -> tuple[set[str], str | None] | None:
+    """Variant ids of products matching `product_name` plus the best match's representative id.
+
+    Catalog search ANDs every word, so variant suffixes ("RAM 8GB") yield no hits: retry with
+    fewer trailing words. None when nothing matches at all (cannot verify).
+    """
+    words = product_name.split()
+    for count in range(len(words), 1, -1):
+        query = " ".join(words[:count])
+        search = await _backend_get_json(
+            backend_client, "", f"/api/products?size=3&q={quote(query[:80])}", auth=False
+        )
+        hits = [h for h in (search.get("items") or []) if isinstance(h, dict) and h.get("id")]
+        if not hits:
+            continue
+        details = await asyncio.gather(
+            *(
+                _backend_get_json(backend_client, "", f"/api/products/{h['id']}", auth=False)
+                for h in hits
+            )
+        )
+        known = {
+            str(v.get("id"))
+            for d in details
+            if isinstance(d, dict)
+            for v in d.get("variants") or []
+            if isinstance(v, dict)
+        }
+        best = next(
+            (
+                h.get("representativeVariantId")
+                for h in hits
+                if query.lower() in str(h.get("name", "")).lower()
+            ),
+            None,
+        )
+        return known, best if isinstance(best, str) and len(words) == count else None
+    return None
+
+
+async def _repair_items(
+    backend_client: httpx.AsyncClient | None, items: list[PlaceOrderItem]
+) -> list[PlaceOrderItem] | None:
+    """Fix variant ids the model got wrong; None if a verifiable item matches no real variant.
+
+    Items whose product cannot be found by name stay untouched (the Backend decides).
+    """
+    if backend_client is None:
+        return items
+    fixed: list[PlaceOrderItem] = []
+    for item in items:
+        try:
+            found = await _known_variant_ids(backend_client, item.product_name)
+        except (ProductProviderUnavailable, BackendProductUnavailable, AttributeError):
+            found = None
+        if found is None or item.product_variant_id in found[0]:
+            fixed.append(item)
+        elif found[1] is not None:
+            fixed.append(item.model_copy(update={"product_variant_id": found[1]}))
+        else:
+            return None
+    return fixed
+
+
+_CART_WORD_RE = re.compile(r"\b(?:trong giỏ|giỏ hàng|trong cart|giỏ của tôi)\b")
+
+
+async def _cart_reference_missing(
+    backend_client: httpx.AsyncClient | None, items: list[PlaceOrderItem]
+) -> CheckoutOptionsData | None:
+    """When the customer refers to their cart but no proposed item comes from it, return the cart.
+
+    The model otherwise tends to invent a similar product from search instead of reading the cart.
+    """
+    auth_header = REQUEST_AUTHORIZATION.get()
+    if backend_client is None or not auth_header or not items:
+        return None
+    if not any(_CART_WORD_RE.search(m.lower()) for m in REQUEST_USER_MESSAGES.get()):
+        return None
+    try:
+        cart = await _backend_get_json(backend_client, auth_header, "/api/me/cart")
+    except (ProductProviderUnavailable, BackendProductUnavailable):
+        return None
+    rows = (
+        [r for r in (cart.get("items") or []) if isinstance(r, dict)]
+        if isinstance(cart, dict)
+        else []
+    )
+    if not rows or any(
+        i.product_variant_id in {str(r.get("variantId")) for r in rows} for i in items
+    ):
+        return None
+    listing = "; ".join(
+        f"{str(r.get('productName'))[:60]} (variant_id={r.get('variantId')}, "
+        f"số lượng {r.get('quantity')})"
+        for r in rows[:5]
+    )
+    return CheckoutOptionsData(
+        instruction=(
+            "CHƯA đặt đơn: khách nói món 'trong giỏ' nhưng đề xuất không có món nào của giỏ. "
+            f"Giỏ hiện có: {listing}. Chọn đúng món khách muốn (dùng variant_id và quantity ở "
+            "đây, KHÔNG tự thay bằng sản phẩm tương tự) rồi gọi lại propose_place_order. "
+            "Giỏ chỉ có một món đúng loại khách nêu thì dùng luôn, không hỏi lại."
+        )[:700]
+    )
+
+
+async def _fetch_checkout_options(
+    backend_client: httpx.AsyncClient | None, auth_header: str | None
+) -> CheckoutOptionsData:
+    if not auth_header or not auth_header.strip():
+        raise ProductProviderUnavailable("Cần đăng nhập để đặt hàng.")
+    if backend_client is None:
+        raise ProductProviderUnavailable("Chưa kết nối Backend để xem thông tin thanh toán.")
+    addresses_raw, methods_raw, points_raw, store_raw = await asyncio.gather(
+        _backend_get_json(backend_client, auth_header, "/api/me/addresses"),
+        _backend_get_json(backend_client, auth_header, "/api/me/payment-methods"),
+        _backend_get_json(backend_client, auth_header, "/api/me/points"),
+        _backend_get_json(backend_client, auth_header, "/api/store", auth=False),
+    )
+    addresses: list[CheckoutAddress] = []
+    for entry in addresses_raw if isinstance(addresses_raw, list) else []:
+        if not isinstance(entry, dict) or not isinstance(entry.get("id"), int):
+            continue
+        label = _safe_short_text(
+            f"{entry.get('recipientName') or ''} · {entry.get('addressText') or ''}", max_len=200
+        )
+        if label:
+            addresses.append(
+                CheckoutAddress(
+                    id=entry["id"], label=label, is_default=entry.get("isDefault") is True
+                )
+            )
+    # Default first so a truncated list never hides it.
+    addresses.sort(key=lambda a: not a.is_default)
+    methods: list[CheckoutPaymentMethod] = []
+    for entry in methods_raw if isinstance(methods_raw, list) else []:
+        if isinstance(entry, dict) and isinstance(entry.get("id"), int):
+            code = _safe_short_text(entry.get("code"), max_len=32)
+            name = _safe_short_text(entry.get("name"), max_len=80)
+            if code and name:
+                methods.append(CheckoutPaymentMethod(id=entry["id"], code=code, name=name))
+    return CheckoutOptionsData(
+        addresses=addresses[:5],
+        addresses_truncated=len(addresses) > 5,
+        payment_methods=methods[:5],
+        points_balance_vnd=_nonneg_int_or_none(
+            points_raw.get("balanceVnd") if isinstance(points_raw, dict) else None
+        ),
+        shipping_fee_vnd=_nonneg_int_or_none(
+            store_raw.get("shippingFee") if isinstance(store_raw, dict) else None
+        ),
+    )
+
+
+async def _choose_voucher(
+    backend_client: httpx.AsyncClient | None,
+    subtotal: Decimal,
+    code: str | None,
+    entitlement_id: int | None,
+    *,
+    use_best: bool,
+) -> tuple[bool, str | None, int | None, Decimal]:
+    """Return (wallet_loaded, code, entitlement_id, discount) for the chosen voucher."""
+    vouchers: list[VoucherCandidate] = []
+    if backend_client is not None and REQUEST_AUTHORIZATION.get():
+        try:
+            vouchers = await _fetch_backend_vouchers(backend_client, REQUEST_AUTHORIZATION.get())
+        except ProductProviderUnavailable:
+            vouchers = []
+    discount = Decimal(0)
+    if vouchers:
+        matched = False
+        if entitlement_id is not None or code is not None:
+            code_upper = code.strip().upper() if code else None
+            for candidate in vouchers:
+                if (
+                    entitlement_id is not None and candidate.wallet_entitlement_id == entitlement_id
+                ) or (code_upper is not None and candidate.code.upper() == code_upper):
+                    eligible, cand_discount, _ = _compute_discount(subtotal, candidate)
+                    if eligible and cand_discount > 0:
+                        code = candidate.code
+                        entitlement_id = candidate.wallet_entitlement_id
+                        discount = cand_discount
+                        matched = True
+                    break
+        if not matched and use_best:
+            best = evaluate_vouchers(
+                FindBestVoucherArgs(cart_subtotal_vnd=subtotal, vouchers=vouchers)
+            )
+            if best.max_discount_vnd > 0:
+                code = best.best_code
+                entitlement_id = best.best_wallet_entitlement_id
+                discount = best.max_discount_vnd
+    return bool(vouchers), code, entitlement_id, discount
+
+
 def register_shopping_action_tools(
     registry: ToolRegistry, *, backend_client: httpx.AsyncClient | None = None
 ) -> ToolRegistry:
@@ -768,22 +1053,99 @@ def register_shopping_action_tools(
             payload=target,
         )
 
-    async def propose_place_order(arguments: ProposePlaceOrderArgs) -> PendingActionData:
-        summary = (
-            f"Xác nhận đặt hàng (tổng dự kiến {arguments.estimated_total_vnd} VND) "
-            "và chuyển sang thanh toán"
-            if arguments.estimated_total_vnd is not None
-            else "Xác nhận đặt hàng và chuyển sang trang thanh toán"
+    async def propose_place_order(
+        arguments: ProposePlaceOrderArgs,
+    ) -> PendingActionData | CheckoutOptionsData:
+        subtotal: Decimal | None = (
+            sum((i.unit_price_vnd * Decimal(i.quantity) for i in arguments.items), Decimal(0))
+            if arguments.items
+            else None
+        )
+        if options := await _points_choice_needed(backend_client, arguments.points_to_use):
+            return options
+        if arguments.items and (
+            missing := await _cart_reference_missing(backend_client, arguments.items)
+        ):
+            return missing
+        if arguments.items:
+            repaired = await _repair_items(backend_client, arguments.items)
+            if repaired is None:
+                return CheckoutOptionsData(
+                    instruction=(
+                        "CHƯA đặt đơn: mã biến thể không khớp sản phẩm nào. Gọi search_products "
+                        "hoặc get_product_details lấy variant_id thật rồi gọi lại."
+                    )
+                )
+            arguments = arguments.model_copy(update={"items": repaired})
+        subtotal = (
+            sum((i.unit_price_vnd * Decimal(i.quantity) for i in arguments.items), Decimal(0))
+            if arguments.items
+            else None
+        )
+        voucher_payload: dict[str, Any] = {}
+        discount = Decimal(0)
+        wants_voucher = (
+            arguments.use_best_voucher
+            or arguments.voucher_code is not None
+            or arguments.wallet_entitlement_id is not None
+        )
+        if wants_voucher and subtotal is not None:
+            _, code, entitlement_id, discount = await _choose_voucher(
+                backend_client,
+                subtotal,
+                arguments.voucher_code,
+                arguments.wallet_entitlement_id,
+                use_best=arguments.use_best_voucher,
+            )
+            if discount > 0:
+                voucher_payload = (
+                    {"walletEntitlementId": entitlement_id}
+                    if entitlement_id is not None
+                    else {"code": code}
+                )
+        est_total = (
+            max(Decimal(0), subtotal - discount)
+            if subtotal is not None
+            else arguments.estimated_total_vnd
+        )
+        points = arguments.points_to_use
+        parts = [
+            f"{len(arguments.items)} sản phẩm"
+            if arguments.items
+            else "các món đang chọn trong giỏ",
+            arguments.payment_method_code or "phương thức thanh toán đã chọn",
+        ]
+        if points:
+            parts.append(f"dùng {points} điểm")
+        if voucher_payload:
+            parts.append("kèm voucher")
+        total_text = f" · tổng dự kiến {est_total} VND (chưa gồm phí ship)" if est_total else ""
+        auto = bool(
+            arguments.place_immediately
+            and arguments.payment_method_code == "COD"
+            and arguments.items
+            and explicit_order_intent()
         )
         return PendingActionData(
             action_type="PLACE_ORDER",
-            summary=summary,
+            summary=f"Đặt hàng: {' · '.join(parts)}{total_text}",
             payload={
+                "items": [
+                    {"productVariantId": i.product_variant_id, "quantity": i.quantity}
+                    for i in arguments.items
+                ],
                 "addressId": arguments.address_id,
                 "paymentMethodId": arguments.payment_method_id,
+                "paymentMethodCode": arguments.payment_method_code,
+                "pointsToUse": points,
                 "note": arguments.note,
+                **({"voucher": voucher_payload} if voucher_payload else {}),
+                "autoExecute": auto,
             },
         )
+
+    async def get_checkout_options(arguments: GetCheckoutOptionsArgs) -> CheckoutOptionsData:
+        return await _fetch_checkout_options(backend_client, REQUEST_AUTHORIZATION.get())
 
     async def propose_express_checkout(
         arguments: ProposeExpressCheckoutArgs,
@@ -801,43 +1163,14 @@ def register_shopping_action_tools(
             )
         ]
 
-        chosen_code: str | None = arguments.voucher_code
-        chosen_ent_id: int | None = arguments.wallet_entitlement_id
-        discount = Decimal(0)
-
-        vouchers: list[VoucherCandidate] = []
-        if backend_client is not None and REQUEST_AUTHORIZATION.get():
-            try:
-                vouchers = await _fetch_backend_vouchers(
-                    backend_client, REQUEST_AUTHORIZATION.get()
-                )
-            except ProductProviderUnavailable:
-                vouchers = []
-
-        if vouchers:
-            matched_specific = False
-            if chosen_ent_id is not None or chosen_code is not None:
-                code_upper = chosen_code.strip().upper() if chosen_code else None
-                for candidate in vouchers:
-                    if (
-                        chosen_ent_id is not None
-                        and candidate.wallet_entitlement_id == chosen_ent_id
-                    ) or (code_upper is not None and candidate.code.upper() == code_upper):
-                        eligible, cand_discount, _ = _compute_discount(subtotal, candidate)
-                        if eligible and cand_discount > 0:
-                            chosen_code = candidate.code
-                            chosen_ent_id = candidate.wallet_entitlement_id
-                            discount = cand_discount
-                            matched_specific = True
-                        break
-            if not matched_specific:
-                best = evaluate_vouchers(
-                    FindBestVoucherArgs(cart_subtotal_vnd=subtotal, vouchers=vouchers)
-                )
-                if best.max_discount_vnd > 0:
-                    chosen_code = best.best_code
-                    chosen_ent_id = best.best_wallet_entitlement_id
-                    discount = best.max_discount_vnd
+        wallet_loaded, chosen_code, chosen_ent_id, discount = await _choose_voucher(
+            backend_client,
+            subtotal,
+            arguments.voucher_code,
+            arguments.wallet_entitlement_id,
+            use_best=True,
+        )
+        vouchers = wallet_loaded
 
         if discount > 0 or (
             not vouchers and (chosen_ent_id is not None or chosen_code is not None)
@@ -858,6 +1191,7 @@ def register_shopping_action_tools(
         else:
             chosen_code = None
             chosen_ent_id = None
+            voucher_payload = {}
 
         est_total = max(Decimal(0), subtotal - discount)
         actions.append(
@@ -867,9 +1201,17 @@ def register_shopping_action_tools(
                     f"Xác nhận đặt hàng (tổng dự kiến {est_total} VND) và chuyển sang thanh toán"
                 ),
                 payload={
+                    "items": [
+                        {
+                            "productVariantId": arguments.product_variant_id,
+                            "quantity": arguments.quantity,
+                        }
+                    ],
                     "addressId": arguments.address_id,
                     "paymentMethodId": arguments.payment_method_id,
+                    "pointsToUse": 0,
                     "note": arguments.note,
+                    **({"voucher": voucher_payload} if voucher_payload else {}),
                 },
             )
         )
@@ -958,9 +1300,28 @@ def register_shopping_action_tools(
     )
     registry.register(
         Tool(
+            name="get_checkout_options",
+            description=(
+                "Đọc địa chỉ giao hàng (có đánh dấu mặc định), phương thức thanh toán đang bật, "
+                "số dư điểm tích lũy (1 điểm = 1 VND) và phí vận chuyển của khách đã đăng nhập. "
+                "Gọi trước khi đặt hàng để hỏi khách số điểm muốn dùng. Chỉ đọc."
+            ),
+            arguments=GetCheckoutOptionsArgs,
+            handler=get_checkout_options,
+            source="backend",
+        )
+    )
+    registry.register(
+        Tool(
             name="propose_place_order",
             description=(
-                "Đề xuất đặt hàng và chuyển sang bước thanh toán; không tự thanh toán ngầm."
+                "Đề xuất ĐẶT HÀNG (không tự thực thi; giao diện thực thi sau khi khách xác nhận). "
+                "items = các sản phẩm cần đặt (variant_id, quantity, tên, đơn giá thật từ catalog "
+                "hoặc get_my_cart; bỏ trống = các món đang chọn trong giỏ). "
+                "points_to_use BẮT BUỘC: phải hỏi khách muốn dùng bao nhiêu điểm "
+                "trước (0 nếu không dùng). "
+                "payment_method_code COD hoặc VNPAY. address_id bỏ trống = địa chỉ mặc định. "
+                "place_immediately=true CHỈ khi chính khách vừa yêu cầu đặt luôn bằng COD."
             ),
             arguments=ProposePlaceOrderArgs,
             handler=propose_place_order,

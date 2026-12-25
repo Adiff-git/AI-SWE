@@ -10,6 +10,7 @@ from contextvars import ContextVar
 from datetime import UTC, datetime
 from decimal import ROUND_FLOOR, Decimal
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 
@@ -35,6 +36,7 @@ from ai_service.agent.tools.schemas import (
     OrderListData,
     OrderSummarySnapshot,
     PendingActionData,
+    PlaceOrderItem,
     PreviewPricesWithVouchersArgs,
     ProductVoucherPriceItem,
     ProposeAddToCartArgs,
@@ -764,6 +766,61 @@ async def _points_choice_needed(
     )
 
 
+async def _known_variant_ids(
+    backend_client: httpx.AsyncClient, product_name: str
+) -> tuple[set[str], str | None]:
+    """Variant ids of products matching `product_name`, plus the best match's representative id."""
+    search = await _backend_get_json(
+        backend_client, "", f"/api/products?size=3&q={quote(product_name[:80])}", auth=False
+    )
+    hits = [h for h in (search.get("items") or []) if isinstance(h, dict) and h.get("id")]
+    details = await asyncio.gather(
+        *(
+            _backend_get_json(backend_client, "", f"/api/products/{h['id']}", auth=False)
+            for h in hits
+        )
+    )
+    known = {
+        str(v.get("id"))
+        for d in details
+        if isinstance(d, dict)
+        for v in d.get("variants") or []
+        if isinstance(v, dict)
+    }
+    wanted = product_name.strip().lower()
+    best = next(
+        (
+            h.get("representativeVariantId")
+            for h in hits
+            if wanted and wanted in str(h.get("name", "")).lower()
+        ),
+        None,
+    )
+    return known, best if isinstance(best, str) else None
+
+
+async def _repair_items(
+    backend_client: httpx.AsyncClient | None, items: list[PlaceOrderItem]
+) -> list[PlaceOrderItem] | None:
+    """Fix variant ids the model got wrong; None if an item matches no real product."""
+    if backend_client is None:
+        return items
+    fixed: list[PlaceOrderItem] = []
+    for item in items:
+        try:
+            known, best = await _known_variant_ids(backend_client, item.product_name)
+        except (ProductProviderUnavailable, BackendProductUnavailable, AttributeError):
+            fixed.append(item)  # cannot verify: let the Backend decide at checkout
+            continue
+        if item.product_variant_id in known:
+            fixed.append(item)
+        elif best is not None:
+            fixed.append(item.model_copy(update={"product_variant_id": best}))
+        else:
+            return None
+    return fixed
+
+
 async def _fetch_checkout_options(
     backend_client: httpx.AsyncClient | None, auth_header: str | None
 ) -> CheckoutOptionsData:
@@ -952,6 +1009,21 @@ def register_shopping_action_tools(
         )
         if options := await _points_choice_needed(backend_client, arguments.points_to_use):
             return options
+        if arguments.items:
+            repaired = await _repair_items(backend_client, arguments.items)
+            if repaired is None:
+                return CheckoutOptionsData(
+                    instruction=(
+                        "CHƯA đặt đơn: mã biến thể không khớp sản phẩm nào. Gọi search_products "
+                        "hoặc get_product_details lấy variant_id thật rồi gọi lại."
+                    )
+                )
+            arguments = arguments.model_copy(update={"items": repaired})
+        subtotal = (
+            sum((i.unit_price_vnd * Decimal(i.quantity) for i in arguments.items), Decimal(0))
+            if arguments.items
+            else None
+        )
         voucher_payload: dict[str, Any] = {}
         discount = Decimal(0)
         wants_voucher = (

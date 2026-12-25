@@ -92,6 +92,36 @@ ORDER_ARGS: dict[str, object] = {
 }
 
 
+CATALOG = {
+    "Acer Nitro 5": ("p1", VARIANT_A),
+    "Chuột Logitech": ("p2", VARIANT_B),
+}
+
+
+def _catalog_handler(request: httpx.Request) -> httpx.Response:
+    if request.url.path == "/api/products":
+        q = request.url.params.get("q", "")
+        hits = [
+            {"id": pid, "name": f"{name} bản đặc biệt", "representativeVariantId": vid}
+            for name, (pid, vid) in CATALOG.items()
+            if name.lower() in q.lower()
+        ]
+        return httpx.Response(200, json={"items": hits})
+    for _name, (pid, vid) in CATALOG.items():
+        if request.url.path == f"/api/products/{pid}":
+            return httpx.Response(200, json={"variants": [{"id": vid}]})
+    return httpx.Response(200, json={"items": []})
+
+
+def _with_catalog(other):
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.startswith("/api/products"):
+            return _catalog_handler(request)
+        return other(request)
+
+    return handler
+
+
 def _place_order(
     message: str,
     args: dict[str, object] | None = None,
@@ -105,7 +135,7 @@ def _place_order(
         client = httpx.AsyncClient(
             base_url="http://backend.test",
             transport=httpx.MockTransport(
-                handler or (lambda r: httpx.Response(200, json={"items": []}))
+                _with_catalog(handler or (lambda r: httpx.Response(200, json={"items": []})))
             ),
         )
         async with client:
@@ -280,3 +310,29 @@ def test_get_checkout_options_is_not_available_for_guests() -> None:
             )
 
     assert asyncio.run(_run()).status == "not_available"
+
+
+def test_wrong_variant_id_is_repaired_from_the_product_name() -> None:
+    args = {
+        **ORDER_ARGS,
+        "items": [
+            {
+                "product_variant_id": "99999999-9999-4999-8999-999999999999",
+                "quantity": 1,
+                "product_name": "Acer Nitro 5",
+                "unit_price_vnd": "10000000",
+            }
+        ],
+    }
+    res = _place_order("đặt luôn", args, handler=_catalog_handler)
+    assert res.pending_actions[0].payload["items"] == [
+        {"productVariantId": VARIANT_A, "quantity": 1}
+    ]
+
+
+def test_unmatched_product_yields_no_proposal() -> None:
+    args = {
+        **ORDER_ARGS,
+        "items": [{**ORDER_ARGS["items"][0], "product_name": "Sản phẩm không tồn tại"}],  # type: ignore[index]
+    }
+    assert _place_order("đặt luôn", args, handler=_catalog_handler).pending_actions == []

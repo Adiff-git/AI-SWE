@@ -30,7 +30,10 @@ router = APIRouter(tags=["agent"])
 def _map_agent_exception(exc: Exception) -> HTTPException:
     cause = exc.__cause__ or exc.__context__
     logger.warning(
-        "agent failure: %s (cause=%s)", type(exc).__name__, type(cause).__name__ if cause else None
+        "agent failure: %s: %s (cause=%s)",
+        type(exc).__name__,
+        str(exc)[:120],
+        type(cause).__name__ if cause else None,
     )
     if isinstance(exc, AgentInputError):
         return HTTPException(status_code=422, detail="Invalid conversation input")

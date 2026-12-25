@@ -335,7 +335,7 @@ def test_tool_limits(chat_client: TestClient, monkeypatch: pytest.MonkeyPatch, l
     payload = {"message": "Hello"}
     if limit == "context":
         payload["history"] = [
-            {"role": "user", "content": "\n" * 18_000 + "x"},
+            {"role": "user", "content": "\x01" * 22_000 + "x"},
             {"role": "assistant", "content": "Reply"},
         ]
     response = chat_client.post("/api/v1/chat", json=payload)

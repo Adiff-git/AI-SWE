@@ -264,7 +264,9 @@ def test_tool_result_is_untrusted_data_not_system_instructions() -> None:
     assert json.loads(messages[-1].content)["data"]["products"][0]["name"] == provider.product.name
 
 
-def test_tool_results_count_toward_context_budget() -> None:
+def test_tool_results_count_toward_context_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Shrink the tool-conversation budget to the initial one so a small history can tip it over.
+    monkeypatch.setattr("ai_service.agent.orchestrator.MAX_TOOL_CONTEXT_CHARS", MAX_INPUT_CHARS)
     provider = FakeProvider()
     registry = create_product_tools(provider)
     initial = AgentTurn(

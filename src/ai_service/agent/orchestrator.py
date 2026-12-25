@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 import math
 from collections.abc import AsyncIterator
 from typing import cast
@@ -45,7 +46,10 @@ from ai_service.integrations.llm import (
 )
 
 MAX_INPUT_CHARS = 48_000
+MAX_TOOL_CONTEXT_CHARS = 120_000
 MAX_REPLY_CHARS = 8_000
+logger = logging.getLogger(__name__)
+
 MAX_TOOL_ROUNDS = 7
 MAX_TOOL_CALLS = 16
 MAX_CALLS_PER_REPLY = 5
@@ -158,7 +162,7 @@ class ShoppingAgent:
                     "messages": [_context_budget_dump(message) for message in candidate_messages],
                     "tools": [definition.model_dump() for definition in definitions],
                 }
-                if len(json.dumps(candidate_context, ensure_ascii=False)) <= MAX_INPUT_CHARS:
+                if len(json.dumps(candidate_context, ensure_ascii=False)) <= MAX_TOOL_CONTEXT_CHARS:
                     messages = candidate_messages
         seen_ids: set[str] = set()
         evidence: list[ToolResult] = []
@@ -168,7 +172,7 @@ class ShoppingAgent:
                 "messages": [_context_budget_dump(message) for message in messages],
                 "tools": [definition.model_dump() for definition in definitions],
             }
-            if len(json.dumps(context, ensure_ascii=False)) > MAX_INPUT_CHARS:
+            if len(json.dumps(context, ensure_ascii=False)) > MAX_TOOL_CONTEXT_CHARS:
                 raise AgentLimitError("Tool conversation exceeds the context budget.")
             final = round_index == MAX_TOOL_ROUNDS or len(seen_ids) >= MAX_TOOL_CALLS
             reply = await llm.complete_with_tools(
@@ -256,6 +260,7 @@ class ShoppingAgent:
             messages.append(validated.message)
             for call in calls:
                 result = await registry.execute(call)
+                logger.info("tool %s -> %s", result.name, result.status)
                 evidence.append(result)
                 messages.append(
                     ToolResultMessage(tool_call_id=call.id, content=result.model_dump_json())
@@ -331,7 +336,7 @@ class ShoppingAgent:
                     "messages": [_context_budget_dump(message) for message in candidate_messages],
                     "tools": [definition.model_dump() for definition in definitions],
                 }
-                if len(json.dumps(candidate_context, ensure_ascii=False)) <= MAX_INPUT_CHARS:
+                if len(json.dumps(candidate_context, ensure_ascii=False)) <= MAX_TOOL_CONTEXT_CHARS:
                     messages = candidate_messages
 
         seen_ids: set[str] = set()
@@ -341,7 +346,7 @@ class ShoppingAgent:
                 "messages": [_context_budget_dump(message) for message in messages],
                 "tools": [definition.model_dump() for definition in definitions],
             }
-            if len(json.dumps(context, ensure_ascii=False)) > MAX_INPUT_CHARS:
+            if len(json.dumps(context, ensure_ascii=False)) > MAX_TOOL_CONTEXT_CHARS:
                 raise AgentLimitError("Tool conversation exceeds the context budget.")
             final = round_index == MAX_TOOL_ROUNDS
 
@@ -440,6 +445,7 @@ class ShoppingAgent:
             messages.append(validated.message)
             for call in calls:
                 result = await registry.execute(call)
+                logger.info("tool %s -> %s", result.name, result.status)
                 evidence.append(result)
                 messages.append(
                     ToolResultMessage(tool_call_id=call.id, content=result.model_dump_json())

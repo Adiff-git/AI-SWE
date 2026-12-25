@@ -832,6 +832,49 @@ async def _repair_items(
     return fixed
 
 
+_CART_WORD_RE = re.compile(r"\b(?:trong giỏ|giỏ hàng|trong cart|giỏ của tôi)\b")
+
+
+async def _cart_reference_missing(
+    backend_client: httpx.AsyncClient | None, items: list[PlaceOrderItem]
+) -> CheckoutOptionsData | None:
+    """When the customer refers to their cart but no proposed item comes from it, return the cart.
+
+    The model otherwise tends to invent a similar product from search instead of reading the cart.
+    """
+    auth_header = REQUEST_AUTHORIZATION.get()
+    if backend_client is None or not auth_header or not items:
+        return None
+    if not any(_CART_WORD_RE.search(m.lower()) for m in REQUEST_USER_MESSAGES.get()):
+        return None
+    try:
+        cart = await _backend_get_json(backend_client, auth_header, "/api/me/cart")
+    except (ProductProviderUnavailable, BackendProductUnavailable):
+        return None
+    rows = (
+        [r for r in (cart.get("items") or []) if isinstance(r, dict)]
+        if isinstance(cart, dict)
+        else []
+    )
+    if not rows or any(
+        i.product_variant_id in {str(r.get("variantId")) for r in rows} for i in items
+    ):
+        return None
+    listing = "; ".join(
+        f"{str(r.get('productName'))[:60]} (variant_id={r.get('variantId')}, "
+        f"số lượng {r.get('quantity')})"
+        for r in rows[:5]
+    )
+    return CheckoutOptionsData(
+        instruction=(
+            "CHƯA đặt đơn: khách nói món 'trong giỏ' nhưng đề xuất không có món nào của giỏ. "
+            f"Giỏ hiện có: {listing}. Chọn đúng món khách muốn (dùng variant_id và quantity ở "
+            "đây, KHÔNG tự thay bằng sản phẩm tương tự) rồi gọi lại propose_place_order. "
+            "Giỏ chỉ có một món đúng loại khách nêu thì dùng luôn, không hỏi lại."
+        )[:700]
+    )
+
+
 async def _fetch_checkout_options(
     backend_client: httpx.AsyncClient | None, auth_header: str | None
 ) -> CheckoutOptionsData:
@@ -1020,6 +1063,10 @@ def register_shopping_action_tools(
         )
         if options := await _points_choice_needed(backend_client, arguments.points_to_use):
             return options
+        if arguments.items and (
+            missing := await _cart_reference_missing(backend_client, arguments.items)
+        ):
+            return missing
         if arguments.items:
             repaired = await _repair_items(backend_client, arguments.items)
             if repaired is None:

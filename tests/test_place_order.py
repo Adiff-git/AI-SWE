@@ -352,3 +352,25 @@ def test_product_not_found_by_name_is_left_for_the_backend_to_judge() -> None:
     item = {**ORDER_ARGS["items"][0], "product_name": "Tên rất lạ không có"}  # type: ignore[index]
     res = _place_order("đặt hàng", {**ORDER_ARGS, "items": [item]}, handler=_catalog_handler)
     assert res.pending_actions[0].payload["items"][0]["productVariantId"] == VARIANT_A
+
+
+def test_cart_reference_without_a_cart_item_sends_the_model_back_to_the_cart() -> None:
+    def cart(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/me/cart":
+            return httpx.Response(
+                200,
+                json={
+                    "items": [
+                        {"productName": "Sony Foldable", "variantId": VARIANT_B, "quantity": 2}
+                    ]
+                },
+            )
+        return httpx.Response(200, json={"items": []})
+
+    only_a = {**ORDER_ARGS, "items": [ORDER_ARGS["items"][0]]}  # type: ignore[index]
+    res = _place_order("đặt acer cùng với tai nghe sony trong giỏ hàng", only_a, handler=cart)
+    assert res.pending_actions == []
+    with_cart = _place_order(
+        "đặt acer cùng với tai nghe sony trong giỏ hàng", ORDER_ARGS, handler=cart
+    )
+    assert len(with_cart.pending_actions) == 1

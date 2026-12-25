@@ -567,7 +567,7 @@ class CheckoutOptionsData(BaseModel):
     payment_methods: list[CheckoutPaymentMethod] = Field(default_factory=list, max_length=5)
     points_balance_vnd: int | None = Field(default=None, ge=0)
     shipping_fee_vnd: int | None = Field(default=None, ge=0)
-    instruction: str | None = Field(default=None, max_length=300)
+    instruction: str | None = Field(default=None, max_length=700)
 
 
 class PendingActionData(BaseModel):

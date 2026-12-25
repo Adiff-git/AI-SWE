@@ -20,7 +20,7 @@ Python 3.12 (`uv`) FastAPI service for the Chạm Tech shopping AI agent and rec
 Request flow: `Frontend-SWE` → `Backend-SWE` (`/api/chat`) → `AI-SWE` (`/api/v1/chat` or `/api/v1/chat/stream`) → LLM + read-only Backend catalog/cart/voucher tools.
 
 - `src/ai_service/main.py` & `api/v1/`: FastAPI entrypoint, health checks, `/api/v1/chat`, `/api/v1/chat/stream` (SSE).
-- `src/ai_service/agent/orchestrator.py`: `ShoppingAgent` tool-calling loop (`MAX_TOOL_ROUNDS = 5`, `MAX_TOOL_CALLS = 10`, `MAX_INPUT_CHARS = 48_000`).
+- `src/ai_service/agent/orchestrator.py`: `ShoppingAgent` tool-calling loop (`MAX_TOOL_ROUNDS = 7`, `MAX_TOOL_CALLS = 16`, `MAX_INPUT_CHARS = 48_000`).
 - `src/ai_service/agent/service.py`: Maps `ChatRequest` → `AgentTurn` → `ChatResponse` (`product_ids`, `recommended_product_ids`, `pending_actions`, `quick_replies`).
 - `src/ai_service/agent/prompts/`: Versioned system prompt (`system.py`) and role-safe message builder (`builder.py`).
 - `src/ai_service/agent/tools/`: Allowlisted typed `ToolRegistry` (`registry.py`), strict Pydantic tool DTOs (`schemas.py`), product/bundle tools (`products.py`), and Backend HTTP providers (`backend.py`).

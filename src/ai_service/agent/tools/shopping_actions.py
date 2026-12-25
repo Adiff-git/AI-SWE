@@ -768,54 +768,65 @@ async def _points_choice_needed(
 
 async def _known_variant_ids(
     backend_client: httpx.AsyncClient, product_name: str
-) -> tuple[set[str], str | None]:
-    """Variant ids of products matching `product_name`, plus the best match's representative id."""
-    search = await _backend_get_json(
-        backend_client, "", f"/api/products?size=3&q={quote(product_name[:80])}", auth=False
-    )
-    hits = [h for h in (search.get("items") or []) if isinstance(h, dict) and h.get("id")]
-    details = await asyncio.gather(
-        *(
-            _backend_get_json(backend_client, "", f"/api/products/{h['id']}", auth=False)
-            for h in hits
+) -> tuple[set[str], str | None] | None:
+    """Variant ids of products matching `product_name` plus the best match's representative id.
+
+    Catalog search ANDs every word, so variant suffixes ("RAM 8GB") yield no hits: retry with
+    fewer trailing words. None when nothing matches at all (cannot verify).
+    """
+    words = product_name.split()
+    for count in range(len(words), 1, -1):
+        query = " ".join(words[:count])
+        search = await _backend_get_json(
+            backend_client, "", f"/api/products?size=3&q={quote(query[:80])}", auth=False
         )
-    )
-    known = {
-        str(v.get("id"))
-        for d in details
-        if isinstance(d, dict)
-        for v in d.get("variants") or []
-        if isinstance(v, dict)
-    }
-    wanted = product_name.strip().lower()
-    best = next(
-        (
-            h.get("representativeVariantId")
-            for h in hits
-            if wanted and wanted in str(h.get("name", "")).lower()
-        ),
-        None,
-    )
-    return known, best if isinstance(best, str) else None
+        hits = [h for h in (search.get("items") or []) if isinstance(h, dict) and h.get("id")]
+        if not hits:
+            continue
+        details = await asyncio.gather(
+            *(
+                _backend_get_json(backend_client, "", f"/api/products/{h['id']}", auth=False)
+                for h in hits
+            )
+        )
+        known = {
+            str(v.get("id"))
+            for d in details
+            if isinstance(d, dict)
+            for v in d.get("variants") or []
+            if isinstance(v, dict)
+        }
+        best = next(
+            (
+                h.get("representativeVariantId")
+                for h in hits
+                if query.lower() in str(h.get("name", "")).lower()
+            ),
+            None,
+        )
+        return known, best if isinstance(best, str) and len(words) == count else None
+    return None
 
 
 async def _repair_items(
     backend_client: httpx.AsyncClient | None, items: list[PlaceOrderItem]
 ) -> list[PlaceOrderItem] | None:
-    """Fix variant ids the model got wrong; None if an item matches no real product."""
+    """Fix variant ids the model got wrong; None if a verifiable item matches no real variant.
+
+    Items whose product cannot be found by name stay untouched (the Backend decides).
+    """
     if backend_client is None:
         return items
     fixed: list[PlaceOrderItem] = []
     for item in items:
         try:
-            known, best = await _known_variant_ids(backend_client, item.product_name)
+            found = await _known_variant_ids(backend_client, item.product_name)
         except (ProductProviderUnavailable, BackendProductUnavailable, AttributeError):
-            fixed.append(item)  # cannot verify: let the Backend decide at checkout
-            continue
-        if item.product_variant_id in known:
+            found = None
+        if found is None or item.product_variant_id in found[0]:
             fixed.append(item)
-        elif best is not None:
-            fixed.append(item.model_copy(update={"product_variant_id": best}))
+        elif found[1] is not None:
+            fixed.append(item.model_copy(update={"product_variant_id": found[1]}))
         else:
             return None
     return fixed

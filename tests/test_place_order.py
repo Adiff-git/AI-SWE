@@ -330,9 +330,25 @@ def test_wrong_variant_id_is_repaired_from_the_product_name() -> None:
     ]
 
 
-def test_unmatched_product_yields_no_proposal() -> None:
-    args = {
-        **ORDER_ARGS,
-        "items": [{**ORDER_ARGS["items"][0], "product_name": "Sản phẩm không tồn tại"}],  # type: ignore[index]
+def test_wrong_id_for_a_variant_named_product_yields_no_proposal() -> None:
+    wrong = {
+        **ORDER_ARGS["items"][0],  # type: ignore[index]
+        "product_variant_id": "99999999-9999-4999-8999-999999999999",
+        "product_name": "Acer Nitro 5 RAM 8GB",
     }
-    assert _place_order("đặt luôn", args, handler=_catalog_handler).pending_actions == []
+    res = _place_order("đặt luôn", {**ORDER_ARGS, "items": [wrong]}, handler=_catalog_handler)
+    assert res.pending_actions == []
+
+
+def test_variant_suffix_in_name_does_not_block_a_valid_order() -> None:
+    item = {**ORDER_ARGS["items"][0], "product_name": "Acer Nitro 5 RAM 8GB"}  # type: ignore[index]
+    res = _place_order("đặt hàng", {**ORDER_ARGS, "items": [item]}, handler=_catalog_handler)
+    assert res.pending_actions[0].payload["items"] == [
+        {"productVariantId": VARIANT_A, "quantity": 1}
+    ]
+
+
+def test_product_not_found_by_name_is_left_for_the_backend_to_judge() -> None:
+    item = {**ORDER_ARGS["items"][0], "product_name": "Tên rất lạ không có"}  # type: ignore[index]
+    res = _place_order("đặt hàng", {**ORDER_ARGS, "items": [item]}, handler=_catalog_handler)
+    assert res.pending_actions[0].payload["items"][0]["productVariantId"] == VARIANT_A

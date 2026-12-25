@@ -732,6 +732,38 @@ def _nonneg_int_or_none(value: Any) -> int | None:
     return int(value)
 
 
+_POINTS_WORD_RE = re.compile(r"\b(?:điểm|diem|point|points)\b")
+
+
+async def _points_choice_needed(
+    backend_client: httpx.AsyncClient | None, points_to_use: int
+) -> CheckoutOptionsData | None:
+    """Checkout options (with the points balance) if the customer must still choose points.
+
+    Returned instead of a proposal so the model sees the balance and asks the customer.
+    """
+    auth_header = REQUEST_AUTHORIZATION.get()
+    if points_to_use > 0 or backend_client is None or not auth_header:
+        return None
+    if any(_POINTS_WORD_RE.search(m.lower()) for m in REQUEST_USER_MESSAGES.get()):
+        return None
+    try:
+        options = await _fetch_checkout_options(backend_client, auth_header)
+    except (ProductProviderUnavailable, BackendProductUnavailable):
+        return None
+    if not options.points_balance_vnd:
+        return None
+    return options.model_copy(
+        update={
+            "instruction": (
+                "CHƯA đặt đơn. Khách có điểm nhưng chưa nói dùng bao nhiêu: hãy hỏi 'muốn dùng "
+                "bao nhiêu điểm?' kèm 'Gợi ý chọn nhanh: Không dùng điểm | Dùng tối đa', "
+                "chưa nói là đang đặt đơn."
+            )
+        }
+    )
+
+
 async def _fetch_checkout_options(
     backend_client: httpx.AsyncClient | None, auth_header: str | None
 ) -> CheckoutOptionsData:
@@ -910,12 +942,16 @@ def register_shopping_action_tools(
             payload=target,
         )
 
-    async def propose_place_order(arguments: ProposePlaceOrderArgs) -> PendingActionData:
+    async def propose_place_order(
+        arguments: ProposePlaceOrderArgs,
+    ) -> PendingActionData | CheckoutOptionsData:
         subtotal: Decimal | None = (
             sum((i.unit_price_vnd * Decimal(i.quantity) for i in arguments.items), Decimal(0))
             if arguments.items
             else None
         )
+        if options := await _points_choice_needed(backend_client, arguments.points_to_use):
+            return options
         voucher_payload: dict[str, Any] = {}
         discount = Decimal(0)
         wants_voucher = (

@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 import math
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -17,6 +18,8 @@ from ai_service.agent.tools.provider import (
 )
 from ai_service.agent.tools.schemas import ToolData, ToolResult, ToolSource
 from ai_service.integrations.llm import ToolCall, ToolDefinition
+
+logger = logging.getLogger(__name__)
 
 
 class _InvalidArguments(Exception):
@@ -63,6 +66,14 @@ class Tool[Arguments: BaseModel]:
             if not isinstance(value, dict):
                 raise ValueError("Arguments must be an object")
             arguments = self.arguments.model_validate(value)
+        except ValidationError as exc:
+            # Field paths and error types only: argument values may hold customer data.
+            problems = ", ".join(
+                f"{'.'.join(str(part) for part in error['loc'])}:{error['type']}"
+                for error in exc.errors()[:5]
+            )
+            logger.warning("tool %s invalid arguments: %s", self.name, problems)
+            raise _InvalidArguments from None
         except (ValueError, RecursionError):
             raise _InvalidArguments from None
         return await self.handler(arguments)

@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import math
+import re
 from collections.abc import AsyncIterator
 from typing import cast
 
@@ -31,7 +32,11 @@ from ai_service.agent.followup import (
 )
 from ai_service.agent.prompts import build_messages
 from ai_service.agent.tools import ToolRegistry
-from ai_service.agent.tools.schemas import ToolResult
+from ai_service.agent.tools.schemas import (
+    ExpressCheckoutProposalData,
+    PendingActionData,
+    ToolResult,
+)
 from ai_service.integrations.llm import (
     AssistantMessage,
     LLMClient,
@@ -53,6 +58,32 @@ logger = logging.getLogger(__name__)
 MAX_TOOL_ROUNDS = 7
 MAX_TOOL_CALLS = 16
 MAX_CALLS_PER_REPLY = 5
+
+# "Bấm Xác nhận" in an answer promises a confirmation card; only propose_* tools create one.
+_CONFIRM_CUE_RE = re.compile(
+    r"(?:bấm|nhấn|chọn|click)\s+(?:vào\s+)?(?:nút\s+)?[\"'“]?(?:xác nhận|đặt hàng)"
+    r"|(?:vui lòng|hãy|bạn|giúp mình)\s+xác nhận"
+    r"|tiến hành đặt",
+    re.IGNORECASE,
+)
+ACTION_CARD_RETRY_HINT = (
+    "[Kiểm tra hệ thống] Câu trả lời vừa rồi bảo khách bấm xác nhận nhưng lượt này CHƯA tạo thẻ "
+    "hành động nào nên khách không có gì để bấm. Gọi ngay tool propose_* phù hợp (ví dụ "
+    "propose_place_order với đầy đủ thông tin mới nhất khách đã chọn, kể cả khi khách vừa đổi "
+    "địa chỉ/thanh toán/điểm/voucher) rồi mới trả lời. Nếu còn thiếu thông tin thì hỏi khách và "
+    "không nhắc bấm xác nhận."
+)
+
+
+def _promises_missing_card(content: str | None, evidence: list[ToolResult]) -> bool:
+    """True when the answer tells the customer to confirm but no proposal card exists."""
+    if not content or not _CONFIRM_CUE_RE.search(content):
+        return False
+    return not any(
+        item.status == "ok"
+        and isinstance(item.data, PendingActionData | ExpressCheckoutProposalData)
+        for item in evidence
+    )
 
 
 def _message_text_len(message: LLMMessage) -> int:
@@ -166,6 +197,7 @@ class ShoppingAgent:
                     messages = candidate_messages
         seen_ids: set[str] = set()
         evidence: list[ToolResult] = []
+        card_retry_used = False
         for round_index in range(MAX_TOOL_ROUNDS + 1):
             # Count structured IDs, arguments and schemas as well as text in tool mode.
             context = {
@@ -188,6 +220,19 @@ class ShoppingAgent:
             if not calls:
                 if validated.finish_reason not in (None, "stop"):
                     raise AgentReplyError("The LLM did not finish a complete text answer.")
+                if (
+                    not final
+                    and not card_retry_used
+                    and _promises_missing_card(validated.message.content, evidence)
+                ):
+                    card_retry_used = True
+                    logger.info("answer promised a confirmation card without one; retrying")
+                    # Plain assistant text: an empty tool_calls list is rejected by providers.
+                    messages.append(
+                        LLMMessage(role="assistant", content=validated.message.content or "")
+                    )
+                    messages.append(LLMMessage(role="system", content=ACTION_CARD_RETRY_HINT))
+                    continue
                 verified = bool(evidence) and all(
                     item.source == "backend" and item.status in ("ok", "not_found")
                     for item in evidence
@@ -260,7 +305,12 @@ class ShoppingAgent:
             messages.append(validated.message)
             for call in calls:
                 result = await registry.execute(call)
-                logger.info("tool %s -> %s", result.name, result.status)
+                logger.info(
+                    "tool %s -> %s%s",
+                    result.name,
+                    result.status,
+                    f" ({result.error_code})" if result.error_code else "",
+                )
                 evidence.append(result)
                 messages.append(
                     ToolResultMessage(tool_call_id=call.id, content=result.model_dump_json())
@@ -341,6 +391,7 @@ class ShoppingAgent:
 
         seen_ids: set[str] = set()
         evidence: list[ToolResult] = []
+        card_retry_used = False
         for round_index in range(MAX_TOOL_ROUNDS + 1):
             context = {
                 "messages": [_context_budget_dump(message) for message in messages],
@@ -383,6 +434,21 @@ class ShoppingAgent:
             if not calls:
                 if validated.finish_reason not in (None, "stop"):
                     raise AgentReplyError("The LLM did not finish a complete text answer.")
+                if (
+                    not final
+                    and not card_retry_used
+                    and _promises_missing_card(validated.message.content, evidence)
+                ):
+                    # The streamed draft is superseded by the final `done` answer.
+                    card_retry_used = True
+                    logger.info("answer promised a confirmation card without one; retrying")
+                    # Plain assistant text: an empty tool_calls list is rejected by providers.
+                    messages.append(
+                        LLMMessage(role="assistant", content=validated.message.content or "")
+                    )
+                    messages.append(LLMMessage(role="system", content=ACTION_CARD_RETRY_HINT))
+                    yield "\n\n"
+                    continue
                 content = validated.message.content or ""
                 yield AgentResult(
                     answer=f"{notice}\n\n{content}",
@@ -445,7 +511,12 @@ class ShoppingAgent:
             messages.append(validated.message)
             for call in calls:
                 result = await registry.execute(call)
-                logger.info("tool %s -> %s", result.name, result.status)
+                logger.info(
+                    "tool %s -> %s%s",
+                    result.name,
+                    result.status,
+                    f" ({result.error_code})" if result.error_code else "",
+                )
                 evidence.append(result)
                 messages.append(
                     ToolResultMessage(tool_call_id=call.id, content=result.model_dump_json())

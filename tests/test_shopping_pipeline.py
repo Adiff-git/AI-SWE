@@ -452,9 +452,12 @@ def test_c02_select_recommended_product_ids_prioritizes_details_and_mentions() -
         ),
     )
     # p2 is inspected and mentioned; p4 is inspected only; p5 is search-only and mentioned.
+    # Only what the answer names becomes a card, inspected ones first.
     answer = "Bạn nên xem Laptop Model Alpha 2 và Laptop Model Alpha 5."
     recommended = select_recommended_product_ids(answer, evidence)
-    assert recommended == ["p2", "p4", "p5"]
+    assert recommended == ["p2", "p5"]
+    # Nothing named: fall back to the products the agent inspected.
+    assert select_recommended_product_ids("Mình tư vấn như trên.", evidence) == ["p2", "p4"]
     assert "fake-id" not in recommended
 
     # Unverified / failed / missing lookups never produce recommended IDs.

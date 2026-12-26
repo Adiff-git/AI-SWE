@@ -158,7 +158,8 @@ def test_chat_projects_only_current_backend_products(
     response = client.post("/api/v1/chat", json={"message": "Compare"})
     assert response.status_code == 200
     assert response.json()["catalog_verified"] is True
-    assert response.json()["product_ids"] == ["p1", "p2"]
+    # Cards follow the recommendation only: p2 was searched but never discussed.
+    assert response.json()["product_ids"] == ["p1"]
     assert response.json()["recommended_product_ids"] == ["p1"]
     assert agent.evidence[1] is details
     agent.evidence = ()
@@ -174,8 +175,8 @@ def test_chat_prioritizes_recommended_product_ids_first(
     assert response.status_code == 200
     body = response.json()
     assert body["recommended_product_ids"] == ["p4", "p5"]
-    assert body["product_ids"][:2] == ["p4", "p5"]
-    assert set(body["product_ids"]) == {"p1", "p2", "p3", "p4", "p5"}
+    # Unmentioned search hits must not fill the product cards next to the answer.
+    assert body["product_ids"] == ["p4", "p5"]
 
 
 @pytest.mark.parametrize(

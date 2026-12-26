@@ -514,3 +514,83 @@ def test_comparison_cards_cover_every_named_brand() -> None:
     answer = "HP Pavilion giá 10.000.000 VND; Acer Nitro 5 mạnh hơn, HP Pavilion x360 nhỏ gọn."
     picked = select_recommended_product_ids(answer, evidence)
     assert "ac1" in picked and picked[0].startswith("hp") and len(picked) == 3
+
+
+def _history_request(*turns: str, message: str) -> Any:
+    from ai_service.agent.schemas import ChatRequest
+
+    roles = ["user", "assistant"] * len(turns)
+    return ChatRequest(
+        message=message,
+        history=[{"role": r, "content": t} for r, t in zip(roles, turns, strict=False)],
+    )
+
+
+ASKED_PAYMENT_AND_VOUCHER = (
+    "Bạn vui lòng xác nhận:\n"
+    "- Phương thức thanh toán: COD hay VNPAY?\n"
+    "- Có dùng voucher DEMO_PERCENT giảm 300.000 VND không?"
+)
+
+
+def test_bare_yes_to_the_voucher_question_counts_as_a_voucher_decision() -> None:
+    from ai_service.agent.service import recent_user_messages
+
+    request = _history_request("Đặt hàng giúp mình", ASKED_PAYMENT_AND_VOUCHER, message="có")
+    said = recent_user_messages(request)
+    assert said[:2] == ("có", "Đặt hàng giúp mình")  # latest-intent slices unchanged
+    assert said[-1] == "dùng voucher tốt nhất"
+
+
+def test_bare_yes_after_voucher_question_stops_the_repeat_and_asks_only_payment() -> None:
+    from ai_service.agent.service import recent_user_messages
+
+    request = _history_request(
+        "Đặt hàng giúp mình",
+        "Bạn muốn giao tới địa chỉ nào?",
+        "Giao tới 1 Lê Lợi",
+        ASKED_PAYMENT_AND_VOUCHER,
+        message="có",
+    )
+    args = {"items": [ITEM], "address_id": 5, "points_to_use": 0, "use_best_voucher": True}
+    result = _run_tool(
+        "propose_place_order", args, *recent_user_messages(request), "không dùng điểm"
+    )
+    assert isinstance(result.data, CheckoutOptionsData)
+    assert result.data.missing_choices == ["payment_method"]
+
+
+def test_bare_no_maps_to_skipping_and_unclear_replies_are_not_guessed() -> None:
+    from ai_service.agent.service import _expand_short_reply
+
+    assert _expand_short_reply("không cần", ASKED_PAYMENT_AND_VOUCHER) == "không dùng voucher"
+    assert _expand_short_reply("ok nhé", "Bạn có muốn dùng 50.000 điểm không?") == (
+        "dùng tối đa điểm"
+    )
+    # Two yes/no questions at once: ambiguous, so nothing is assumed.
+    both = "Có dùng voucher không?\nCó dùng điểm không?"
+    assert _expand_short_reply("có", both) is None
+    # Payment is not a yes/no question, and longer replies are left to the model.
+    assert _expand_short_reply("có", "Bạn thanh toán COD hay VNPAY?") is None
+    assert (
+        _expand_short_reply("có chứ, nhưng giao buổi tối giúp mình", ASKED_PAYMENT_AND_VOUCHER)
+        is None
+    )
+
+
+def test_saved_address_named_in_an_earlier_turn_is_kept_after_a_short_reply() -> None:
+    args = {
+        "items": [ITEM],
+        "payment_method_code": "COD",
+        "points_to_use": 0,
+        "use_best_voucher": True,
+    }
+    result = _run_tool(
+        "propose_place_order",
+        args,
+        "COD",
+        "dùng voucher tốt nhất",
+        "Giao tới 1 Lê Lợi, không dùng điểm",
+    )
+    assert isinstance(result.data, PendingActionData)
+    assert result.data.payload["addressId"] == 5

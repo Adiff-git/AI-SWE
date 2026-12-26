@@ -1106,14 +1106,18 @@ def _resolve_saved_address(
     known = {address.id for address in options.addresses}
     if arguments.address_id is not None and arguments.address_id in known:
         return arguments
-    latest = unicodedata.normalize("NFC", REQUEST_USER_MESSAGES.get()[0]).lower()
-    matches = [
-        address.id
-        for address in options.addresses
-        if len(_address_key(address.label)) >= 4 and _address_key(address.label) in latest
-    ]
-    if len(matches) == 1:
-        return arguments.model_copy(update={"address_id": matches[0]})
+    # Newest message first: the latest saved address the customer named wins.
+    for message in REQUEST_USER_MESSAGES.get():
+        said = unicodedata.normalize("NFC", message).lower()
+        matches = [
+            address.id
+            for address in options.addresses
+            if len(_address_key(address.label)) >= 4 and _address_key(address.label) in said
+        ]
+        if len(matches) == 1:
+            return arguments.model_copy(update={"address_id": matches[0]})
+        if matches:
+            return arguments
     return arguments
 
 

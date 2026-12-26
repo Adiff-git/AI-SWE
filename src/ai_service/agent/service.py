@@ -2,6 +2,7 @@
 
 import json
 import re
+import unicodedata
 from collections.abc import AsyncIterator, Sequence
 from decimal import Decimal
 
@@ -355,14 +356,95 @@ def build_chat_response(result: AgentResult, *, context_texts: Sequence[str] = (
     )
 
 
+_YES_WORDS = frozenset(
+    {
+        "có",
+        "co",
+        "ok",
+        "oke",
+        "okay",
+        "ừ",
+        "ừm",
+        "uh",
+        "vâng",
+        "dạ",
+        "đồng",
+        "được",
+        "đc",
+        "dc",
+        "yes",
+        "dùng",
+        "áp",
+        "chốt",
+        "muốn",
+        "luôn",
+    }
+)
+_NO_WORDS = frozenset({"không", "khong", "ko", "k", "thôi", "no", "khỏi", "bỏ", "chưa"})
+_SHORT_REPLY_WORD_RE = re.compile(r"[^\W\d_]+", re.UNICODE)
+_ASKED_VOUCHER_RE = re.compile(r"voucher|mã giảm|giảm giá|\b[A-Z][A-Z0-9]*_[A-Z0-9_]+\b", re.I)
+_ASKED_POINTS_RE = re.compile(r"\bđiểm\b", re.I)
+
+
+def _short_reply_kind(text: str) -> str | None:
+    """'có', 'ok nhé', 'không cần' -> 'yes' / 'no'; anything longer or unclear -> None."""
+    words = _SHORT_REPLY_WORD_RE.findall(unicodedata.normalize("NFC", text).lower())
+    if not words or len(words) > 4:
+        return None
+    if words[0] in _NO_WORDS or "không" in words[1:2]:
+        return "no"
+    if words[0] in _YES_WORDS:
+        return "yes"
+    return None
+
+
+def _yes_no_question_topic(assistant_text: str) -> str | None:
+    """The single yes/no checkout choice the assistant just asked about, if exactly one."""
+    questions = [
+        part for part in re.split(r"(?<=\?)|\n", assistant_text) if part.strip().endswith("?")
+    ]
+    topics = {
+        topic
+        for part in questions
+        for topic, pattern in (("voucher", _ASKED_VOUCHER_RE), ("points", _ASKED_POINTS_RE))
+        if pattern.search(part)
+    }
+    return topics.pop() if len(topics) == 1 else None
+
+
+def _expand_short_reply(reply: str, assistant_text: str) -> str | None:
+    """Turn a bare 'có'/'không' into the checkout decision it answers ('dùng voucher', ...)."""
+    kind = _short_reply_kind(reply)
+    topic = _yes_no_question_topic(assistant_text) if kind else None
+    if topic == "voucher":
+        return "dùng voucher tốt nhất" if kind == "yes" else "không dùng voucher"
+    if topic == "points":
+        return "dùng tối đa điểm" if kind == "yes" else "không dùng điểm"
+    return None
+
+
 def recent_user_messages(request: ChatRequest) -> tuple[str, ...]:
     """Newest-first customer-authored text: this message, then every earlier user turn sent.
 
     Checkout choices (address, payment, points, voucher) are often given over several turns;
-    gates that need only the latest intent slice the first one or two entries.
+    gates that need only the latest intent slice the first one or two entries. A bare "có" or
+    "không" answering the assistant's single yes/no question (voucher or points) is spelled out
+    as that decision and appended at the end, so those slices are unaffected.
     """
-    previous = [item.content for item in request.history if item.role == "user"]
-    return (request.message, *reversed(previous))
+    turns = [*request.history, None]
+    replies: list[str] = []
+    expanded: list[str] = []
+    for index, item in enumerate(turns):
+        text = request.message if item is None else item.content
+        if item is not None and item.role != "user":
+            continue
+        replies.append(text)
+        previous = turns[index - 1] if index > 0 else None
+        if previous is not None and previous.role == "assistant":
+            decision = _expand_short_reply(text, previous.content)
+            if decision is not None:
+                expanded.append(decision)
+    return (*reversed(replies), *reversed(expanded))
 
 
 def _context_texts(request: ChatRequest) -> tuple[str, ...]:

@@ -441,6 +441,10 @@ class CartSnapshotData(BaseModel):
     )
     next_tier_vouchers: list[VoucherUpgradeHint] = Field(default_factory=list, max_length=2)
     cart_warnings: list[ShortText] = Field(default_factory=list, max_length=6)
+    # "selected" = recommendation priced on the checked lines; "purchasable_items" = nothing is
+    # checked, so it is priced on every in-stock line (what an order from this cart would hold).
+    voucher_basis: Literal["selected", "purchasable_items"] = "selected"
+    purchasable_subtotal_vnd: Money = Field(default=Decimal(0), ge=0, allow_inf_nan=False)
 
 
 type OrderStatus = Literal["PENDING", "CONFIRMED", "SHIPPING", "COMPLETED", "CANCELLED", "FAILED"]
@@ -515,7 +519,37 @@ class PlaceOrderItem(BaseModel):
     product_variant_id: Identifier
     quantity: int = Field(ge=1, le=999)
     product_name: ShortText
-    unit_price_vnd: Money = Field(ge=0, le=Decimal("1e15"), allow_inf_nan=False)
+    # Optional: cart lines are always re-priced from the Backend cart, which is authoritative.
+    unit_price_vnd: Money | None = Field(
+        default=None, ge=0, le=Decimal("1e15"), allow_inf_nan=False
+    )
+
+
+class NewShippingAddress(BaseModel):
+    """A delivery address the customer typed in chat; created only after they confirm.
+
+    Name and phone are optional here so an incomplete address reaches the tool, which then asks
+    the customer for what is missing instead of failing with invalid arguments.
+    """
+
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+    recipient_name: (
+        Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
+        | None
+    ) = None
+    recipient_phone: (
+        Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=20)] | None
+    ) = None
+    address_text: Annotated[
+        str,
+        StringConstraints(
+            strip_whitespace=True, min_length=3, max_length=500, pattern=r"^[^\x00-\x1f\x7f]+$"
+        ),
+    ]
+
+
+type CheckoutChoice = Literal["address", "payment_method", "points", "voucher"]
 
 
 class ProposePlaceOrderArgs(BaseModel):
@@ -523,14 +557,20 @@ class ProposePlaceOrderArgs(BaseModel):
 
     # Empty items = order whatever is currently selected in the cart.
     items: list[PlaceOrderItem] = Field(default_factory=list, max_length=10)
-    address_id: int | None = Field(default=None, gt=0)  # None = default address
+    # Order every in-stock line of the Backend cart (ids and prices are read server-side).
+    cart_in_stock_items: bool = False
+    # Never defaulted: the customer must pick a saved address or give a new one.
+    address_id: int | None = Field(default=None, gt=0)
+    new_address: NewShippingAddress | None = None
     payment_method_code: Literal["COD", "VNPAY"] | None = None
     payment_method_id: int | None = Field(default=None, gt=0)
-    # Required on purpose: the model must ask the customer how many points to use (0 = none).
-    points_to_use: int = Field(ge=0, le=10**12)
+    # None = the customer has not said yet; 0 = they chose not to use points.
+    points_to_use: int | None = Field(default=None, ge=0, le=10**12)
     voucher_code: ShortText | None = None
     wallet_entitlement_id: int | None = Field(default=None, gt=0)
     use_best_voucher: bool = False
+    # The customer explicitly declined a voucher.
+    skip_voucher: bool = False
     note: ShortText | None = None
     estimated_total_vnd: Money | None = Field(
         default=None, ge=0, le=Decimal("1e15"), allow_inf_nan=False
@@ -567,7 +607,11 @@ class CheckoutOptionsData(BaseModel):
     payment_methods: list[CheckoutPaymentMethod] = Field(default_factory=list, max_length=5)
     points_balance_vnd: int | None = Field(default=None, ge=0)
     shipping_fee_vnd: int | None = Field(default=None, ge=0)
-    instruction: str | None = Field(default=None, max_length=700)
+    # Checkout details the customer still has to give before an order can be proposed.
+    missing_choices: list[CheckoutChoice] = Field(default_factory=list, max_length=4)
+    best_voucher_code: ShortText | None = None
+    best_voucher_discount_vnd: Money | None = Field(default=None, ge=0, allow_inf_nan=False)
+    instruction: str | None = Field(default=None, max_length=900)
 
 
 class PendingActionData(BaseModel):

@@ -183,6 +183,17 @@ def test_shopping_action_proposals_require_confirmation_and_project_to_chat_resp
         "paymentMethodCode": None,
         "pointsToUse": 0,
         "note": "Giao giờ hành chính",
+        "details": {
+            "address": None,
+            "addressIsNew": False,
+            "paymentMethod": "phương thức thanh toán đã chọn",
+            "pointsToUse": 0,
+            "voucher": None,
+            "voucherDiscountVnd": None,
+            "subtotalVnd": None,
+            "shippingFeeVnd": None,
+            "estimatedTotalVnd": "9230000",
+        },
         "autoExecute": False,
     }
 
@@ -643,9 +654,11 @@ def test_consultation_flow_searches_catalog_and_previews_voucher_prices_in_two_r
             finally:
                 REQUEST_AUTHORIZATION.reset(tok)
             assert response.catalog_verified is True
-            assert response.product_ids == [prod_1, prod_2]
+            # Cards follow the order the answer presents them (ASUS first).
+            assert response.product_ids == [prod_2, prod_1]
             assert set(response.recommended_product_ids) == {prod_1, prod_2}
             assert "14,500,000 VND" in response.answer
+            assert "⚠️" not in response.answer  # every amount comes from tool data
             assert response.pending_actions == []
             assert response.quick_replies == [
                 "Ưu tiên RAM 16GB",
